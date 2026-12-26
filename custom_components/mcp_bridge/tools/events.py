@@ -52,10 +52,12 @@ listen for one named event.
         ["event_type"],
     ),
     write=True,
+    admin=True,
     destructive=True,
 )
 async def fire_event(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Fire an event."""
+    context.check_admin()
     (event_type,) = require(args, "event_type")
     data = args.get("event_data") or {}
     if not isinstance(data, dict):

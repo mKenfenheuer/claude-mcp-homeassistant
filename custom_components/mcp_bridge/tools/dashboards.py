@@ -9,7 +9,12 @@ from ..config_utils import compact, config_hash, normalize
 from ..const import DEFAULT_MAX_CHARS, GROUP_DASHBOARD
 from ..context import ToolContext
 from ..dashboard_config import outline, search
-from ..dashboard_store import DashboardStore, async_load_config
+from ..dashboard_store import (
+    DashboardStore,
+    async_check_visible,
+    async_hidden_dashboards,
+    async_load_config,
+)
 from ..errors import InvalidInput, MCPBridgeError
 from ..json_patch import apply_patch, parse_pointer, resolve
 from ..mcp.results import TextResult
@@ -34,7 +39,9 @@ async def list_dashboards(context: ToolContext, args: dict[str, Any]) -> dict[st
     """List dashboards."""
     result: dict[str, Any] = {}
     try:
-        result["dashboards"] = await context.ws.call("lovelace/dashboards/list")
+        dashboards = await context.ws.call("lovelace/dashboards/list")
+        hidden = await async_hidden_dashboards(context, [d["url_path"] for d in dashboards])
+        result["dashboards"] = [d for d in dashboards if d["url_path"] not in hidden]
     except MCPBridgeError as err:
         raise MCPBridgeError(
             f"Could not list dashboards ({err}). The lovelace integration may be in YAML mode."
@@ -99,6 +106,7 @@ async def get_dashboard_config(context: ToolContext, args: dict[str, Any]) -> Te
         raise InvalidInput("Provide only one of: path, outline")
     tokens = parse_pointer(path) if path is not None else ()
 
+    await async_check_visible(context, url_path)
     config = await async_load_config(context, url_path)
     if config is None:
         # A dashboard Home Assistant generates automatically has no stored config
@@ -175,6 +183,7 @@ async def search_dashboard(context: ToolContext, args: dict[str, Any]) -> TextRe
     (query,) = require(args, "query")
     if not isinstance(query, str) or not query.strip():
         raise InvalidInput("`query` must be an entity id or a text")
+    await async_check_visible(context, args.get("url_path"))
     dashboard = DashboardStore.resolve(context, args.get("url_path"))
     config = await dashboard.async_load()
     if config is None:

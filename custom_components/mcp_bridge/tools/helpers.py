@@ -83,7 +83,7 @@ async def list_helpers(context: ToolContext, args: dict[str, Any]) -> dict[str, 
         stored = {str(item.get("id")): item for item in items or []}
         entries = []
         for state in context.hass.states.async_all(domain):
-            if not context.exposure.is_exposed(state.entity_id):
+            if not context.can_read(state.entity_id):
                 continue
             helper_id = _helper_id(context, state.entity_id)
             config = stored.get(helper_id)

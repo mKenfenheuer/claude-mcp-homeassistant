@@ -53,6 +53,7 @@ async def list_areas(context: ToolContext, args: dict[str, Any]) -> dict[str, An
                 entity_id
                 for entity_id in context.exposure.exposed_entity_ids()
                 if context.exposure.area_for_entity_id(entity_id) == area.id
+                and context.can_read(entity_id)
             ]
         areas.append(entry)
 

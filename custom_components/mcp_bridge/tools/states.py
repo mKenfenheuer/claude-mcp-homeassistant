@@ -103,7 +103,7 @@ async def list_entities(context: ToolContext, args: dict[str, Any]) -> dict[str,
     registry = er.async_get(hass)
     results: list[dict[str, Any]] = []
     for state in hass.states.async_all():
-        if not context.exposure.is_exposed(state.entity_id):
+        if not context.can_read(state.entity_id):
             continue
         if domains and split_entity_id(state.entity_id)[0] not in domains:
             continue
@@ -280,7 +280,7 @@ async def build_overview(
     unavailable: list[str] = []
 
     for state in hass.states.async_all():
-        if not context.exposure.is_exposed(state.entity_id):
+        if not context.can_read(state.entity_id):
             continue
         domain = split_entity_id(state.entity_id)[0]
         domain_totals[domain] = domain_totals.get(domain, 0) + 1

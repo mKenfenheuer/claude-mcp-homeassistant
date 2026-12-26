@@ -87,6 +87,16 @@ async def _resolve(context: ToolContext, args: dict[str, Any]) -> tuple[str, str
             )
         return config_id, reference
 
+    if not context.user.is_admin:
+        # Without the configs, whose names this user may not be allowed to see.
+        for state in context.hass.states.async_all(AUTOMATION_DOMAIN):
+            config_id = str(state.attributes.get("id"))
+            if context.can_read(state.entity_id) and (
+                config_id == reference or state.name.casefold() == reference.casefold()
+            ):
+                return config_id, state.entity_id
+        raise InvalidInput(f"No automation matches {reference!r}. See list_automations.")
+
     store = automation_store(context.hass)
     items = await store.async_items()
     for config_id, config in items:
@@ -126,7 +136,7 @@ can be read and triggered but not changed here.
         {
             "search": string("Case-insensitive match on alias, entity id or description."),
             "enabled_only": boolean("Only automations that are currently on."),
-            "include_config": boolean("Include each automation's full config. Verbose."),
+            "include_config": boolean("Include each automation's full config. Verbose; administrators only."),
             **PAGING,
         }
     ),
@@ -134,16 +144,17 @@ can be read and triggered but not changed here.
 async def list_automations(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """List automations."""
     hass = context.hass
-    stored = dict(await automation_store(hass).async_items())
+    # Home Assistant shows configs, which includes descriptions, to administrators only.
+    stored = dict(await automation_store(hass).async_items()) if context.user.is_admin else {}
     search = (args.get("search") or "").lower()
     enabled_only = bool(args.get("enabled_only"))
-    include_config = bool(args.get("include_config"))
+    include_config = context.check_include_config(args)
 
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
 
     for state in hass.states.async_all(AUTOMATION_DOMAIN):
-        if not context.exposure.is_exposed(state.entity_id):
+        if not context.can_read(state.entity_id):
             continue
         config_id = _config_id_for_entity(context, state.entity_id)
         config = stored.get(config_id) if config_id else None
@@ -211,9 +222,11 @@ that hash, update_automation replaces the whole config unless you set `merge`.
             "path": CONFIG_PATH,
         }
     ),
+    admin=True,
 )
 async def get_automation(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Read one automation's config."""
+    context.check_admin()
     config_id, entity_id = await _resolve(context, args)
     config = await automation_store(context.hass).async_get(config_id)
     if config is None:
@@ -498,10 +511,12 @@ that failed to load.
 """,
     input_schema=schema({}),
     write=True,
+    admin=True,
     idempotent=True,
 )
 async def reload_automations(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Reload automations."""
+    context.check_admin()
     await _reload(context)
     loaded = len(context.hass.states.async_entity_ids(AUTOMATION_DOMAIN))
     return {"reloaded": True, "loaded_automations": loaded}
@@ -530,9 +545,11 @@ step-by-step trace of that run.
             ),
         }
     ),
+    admin=True,
 )
 async def get_automation_traces(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Read automation traces."""
+    context.check_admin()
     config_id, entity_id = await _resolve(context, args)
     if run_id := args.get("run_id"):
         trace = await context.ws.call(

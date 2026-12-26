@@ -10,7 +10,7 @@ from .backups import BackupStore
 from .config_utils import check_hash, config_hash, normalize
 from .const import DASHBOARD_BACKUP_KEY, DOMAIN
 from .context import ToolContext
-from .errors import InvalidInput, MCPBridgeError
+from .errors import InvalidInput, MCPBridgeError, NotAllowed
 from .ws import WebSocketCommandError
 
 LOVELACE_DOMAIN = "lovelace"
@@ -25,6 +25,28 @@ async def async_load_config(context: ToolContext, url_path: str | None) -> Any:
         if err.code != "config_not_found":
             raise
         return None
+
+
+async def async_hidden_dashboards(
+    context: ToolContext, url_paths: list[str | None]
+) -> set[str | None]:
+    """Those dashboards that are marked as visible to administrators only.
+
+    Home Assistant leaves them out of a normal user's sidebar and does not open
+    them, so they are not readable here either.
+    """
+    if context.user.is_admin:
+        return set()
+    panels = await context.ws.call("get_panels")
+    return {path for path in url_paths if (path or LOVELACE_DOMAIN) not in panels}
+
+
+async def async_check_visible(context: ToolContext, url_path: str | None) -> None:
+    """Raise if the dashboard is hidden from this user."""
+    if await async_hidden_dashboards(context, [url_path]):
+        raise NotAllowed(
+            f"There is no dashboard with url_path {url_path!r}, or it is for administrators only."
+        )
 
 
 @dataclass(slots=True)

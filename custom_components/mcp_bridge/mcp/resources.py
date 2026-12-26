@@ -135,5 +135,6 @@ def _area_detail(context: ToolContext, area_id: str) -> dict[str, Any]:
             entity_id
             for entity_id in context.exposure.exposed_entity_ids()
             if context.exposure.area_for_entity_id(entity_id) == area_id
+            and context.can_read(entity_id)
         ],
     }

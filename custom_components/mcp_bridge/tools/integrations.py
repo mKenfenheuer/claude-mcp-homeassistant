@@ -96,7 +96,7 @@ def _flow_result(result: dict[str, Any]) -> dict[str, Any]:
 Every configured integration (config entry) with its state, options and whether it
 loaded. Check `state` and `error_reason_translation_key` when an integration's
 entities are missing or unavailable - the problem is usually here rather than in the
-entity.
+entity. Options are only included for administrators.
 """,
     input_schema=schema(
         {
@@ -136,11 +136,12 @@ async def list_integrations(context: ToolContext, args: dict[str, Any]) -> dict[
                 "supports_remove_device": entry.supports_remove_device,
                 "pref_disable_polling": entry.pref_disable_polling,
                 "pref_disable_new_entities": entry.pref_disable_new_entities,
-                "options": dict(entry.options),
-                "data_keys": sorted(entry.data),
                 "loaded": loaded,
             }
         )
+        if context.user.is_admin:
+            entries[-1]["options"] = dict(entry.options)
+            entries[-1]["data_keys"] = sorted(entry.data)
     entries.sort(key=lambda item: (item["domain"], item["title"]))
     shown, page = context.page(entries, args)
     return {"count": len(entries), **page, "config_entries": shown}
@@ -374,9 +375,11 @@ Config flows waiting for input, including ones Home Assistant started itself fro
 discovery. A discovered device usually only needs a confirmation step to be adopted.
 """,
     input_schema=schema({}),
+    admin=True,
 )
 async def list_flows_in_progress(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """List in-progress flows."""
+    context.check_admin()
     hass = context.hass
     flows = [
         {

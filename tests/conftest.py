@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from homeassistant.components import frontend, websocket_api
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 
@@ -34,8 +35,10 @@ class Bridge:
         self.runtime = BridgeRuntime(hass, MockConfigEntry(domain=DOMAIN, options=options or {}))
         self.context: ToolContext | None = None
 
-    async def login(self, *, is_owner: bool) -> Bridge:
+    async def login(self, *, is_owner: bool, policy: dict[str, Any] | None = None) -> Bridge:
         user = MockUser(is_owner=is_owner).add_to_hass(self.hass)
+        if policy is not None:
+            user.mock_policy(policy)
         token = await self.hass.auth.async_create_refresh_token(
             user, "https://client.example/", access_token_expiration=timedelta(minutes=5)
         )
@@ -97,6 +100,9 @@ async def lovelace(hass, tmp_path, hass_storage):
             }
         },
     )
+    # The part of the frontend that says which dashboards a user may open.
+    hass.data[frontend.DATA_PANELS_CONFIG] = {}
+    websocket_api.async_register_command(hass, frontend.websocket_get_panels)
     await hass.async_block_till_done()
     return hass
 

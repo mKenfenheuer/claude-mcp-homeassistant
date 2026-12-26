@@ -16,7 +16,7 @@ dashboards, add-ons, ESPHome devices and a raw WebSocket escape hatch for anythi
 Everything is gated: per tool group, per individual tool, per entity domain, per
 entity, per area and per label — configured in the Home Assistant UI.
 
-> **Status:** v0.4.0, still new code. The core tools are exercised end to end against
+> **Status:** v0.4.1, still new code. The core tools are exercised end to end against
 > Home Assistant 2026.12, and everything that edits configuration is covered by automated
 > tests. The ESPHome tools are only tested against a stand-in for the add-on. Read
 > [Security](#security) before you point anything at a production instance.
@@ -164,7 +164,9 @@ for a test instance you are happy to break.
 **This is a powerful integration. Read this part.**
 
 - Every tool call runs **as the Home Assistant user who authorised the client**, with
-  that user's own permissions. A non-admin cannot reach admin-only tools, and entity
+  that user's own permissions. What Home Assistant reserves for administrators, such as
+  reading or editing automation configs and firing events, needs an administrator here too.
+  Other users only see the entities and dashboards Home Assistant shows them, and entity
   permissions are enforced per call.
 - User authentication is **delegated to Home Assistant's own login page** —
   IndieAuth, the same flow the frontend uses. Credentials and MFA never pass through
@@ -245,12 +247,12 @@ administrator. **disruptive** tools are hidden until you enable them.
 | --- | --- | --- |
 | `create_automation` | write, admin | Create a new automation in automations.yaml and reload it so it takes effect immediately. The config is validated first and nothing is written if… |
 | `delete_automation` | write, admin | Remove an automation from automations.yaml and drop its entity. The config is backed up; restore_automation brings it back. Confirm with the… |
-| `get_automation` | read | The stored config of one automation, by entity id, automation id or alias, and its `config_hash`. Read this before changing it: patch_automation… |
-| `get_automation_traces` | read | The recent runs of an automation. This is the fastest way to find out why one did not do what was expected: each trace shows which trigger fired,… |
+| `get_automation` | admin | The stored config of one automation, by entity id, automation id or alias, and its `config_hash`. Read this before changing it: patch_automation… |
+| `get_automation_traces` | admin | The recent runs of an automation. This is the fastest way to find out why one did not do what was expected: each trace shows which trigger fired,… |
 | `list_automations` | read | Every automation with its state, mode, when it last ran, and whether it is editable. `editable` is false for automations defined in… |
 | `list_device_automations` | read | The device triggers, conditions and actions Home Assistant offers for a device - the same list the UI automation editor shows under "Device". |
 | `patch_automation` | write, admin | Change parts of an automation without sending the rest. This is the preferred way to edit an existing one: read it with get_automation, then… |
-| `reload_automations` | write | Re-read automations.yaml. The editing tools reload automatically, so you only need this after the file was changed outside Home Assistant, or to… |
+| `reload_automations` | write, admin | Re-read automations.yaml. The editing tools reload automatically, so you only need this after the file was changed outside Home Assistant, or to… |
 | `restore_automation` | write, admin | Bring back an earlier version of an automation, or one that was deleted. The last 10 versions replaced or deleted through this server are kept… |
 | `set_automation_enabled` | write | Turn an automation on or off. A disabled automation keeps its config but stops reacting to triggers. This is reversible and is usually the right… |
 | `trigger_automation` | write | Run an automation's actions immediately, as if it had been triggered. By default its conditions are skipped, which is what you want for testing;… |
@@ -313,7 +315,7 @@ in `secrets.yaml` cannot be read, only added or replaced.
 
 | Tool | Notes | What it does |
 | --- | --- | --- |
-| `fire_event` | write | Fire a custom event on the event bus. Mainly useful for testing an automation that triggers on an event, and for the `custom_event` pattern where… |
+| `fire_event` | write, admin | Fire a custom event on the event bus. Mainly useful for testing an automation that triggers on an event, and for the `custom_event` pattern where… |
 | `list_event_listeners` | read | Every event type something is currently listening for, with the number of listeners. This is how you discover what event an integration fires so… |
 | `listen_for_events` | read | Wait for events of a given type and return the ones that arrive, up to a limit or a timeout. This is the way to find out what a physical control… |
 
@@ -343,7 +345,7 @@ in `secrets.yaml` cannot be read, only added or replaced.
 | `abort_flow` | write, admin | Cancel a config or options flow that is in progress. |
 | `continue_flow` | write, admin | Submit values for the current step of a config or options flow. The result is either the next step, or `create_entry`/`abort` when the flow has… |
 | `list_available_integrations` | read | Every integration domain that supports a UI setup flow, i.e. everything you could add with start_config_flow. Filter with `search` - the full list… |
-| `list_flows_in_progress` | read | Config flows waiting for input, including ones Home Assistant started itself from discovery. A discovered device usually only needs a confirmation… |
+| `list_flows_in_progress` | admin | Config flows waiting for input, including ones Home Assistant started itself from discovery. A discovered device usually only needs a confirmation… |
 | `list_integrations` | read | Every configured integration (config entry) with its state, options and whether it loaded. Check `state` and `error_reason_translation_key` when… |
 | `manage_integration` | write, admin | Act on a configured integration: `reload` re-reads it (the usual fix after changing something), `disable`/`enable` keep the configuration but stop… |
 | `start_config_flow` | write, admin | Begin setting up a new integration. The result describes the first step and the fields it wants; fill them in with continue_flow. |
@@ -384,7 +386,7 @@ in `secrets.yaml` cannot be read, only added or replaced.
 | `apply_scene` | write | Activate a scene, optionally with a transition in seconds. `apply_states` applies a set of states directly without saving a scene first, which is… |
 | `create_scene` | write, admin | Create a scene in scenes.yaml. `entities` maps entity ids to the state they should take, either as a plain state (`"on"`) or an object with… |
 | `delete_scene` | write, admin | Remove a scene from scenes.yaml. The config is backed up; restore_scene brings it back. |
-| `get_scene` | read | The stored config of one scene, including the state it sets per entity, and its `config_hash`. Read this before changing it with patch_scene or… |
+| `get_scene` | admin | The stored config of one scene, including the state it sets per entity, and its `config_hash`. Read this before changing it with patch_scene or… |
 | `list_scenes` | read | Every scene, when it was last applied, and whether it is editable. |
 | `patch_scene` | write, admin | Change parts of a scene without sending the rest. This is the preferred way to edit an existing one: read it with get_scene, then pass its… |
 | `restore_scene` | write, admin | Bring back an earlier version of a scene, or one that was deleted. The last 10 versions replaced or deleted through this server are kept per… |
@@ -396,7 +398,7 @@ in `secrets.yaml` cannot be read, only added or replaced.
 | --- | --- | --- |
 | `create_script` | write, admin | Create a script in scripts.yaml and reload it. The config is validated first. `sequence` is required. The entity becomes `script.<script_id>`; if… |
 | `delete_script` | write, admin | Remove a script from scripts.yaml. The config is backed up; restore_script brings it back. Check with find_references whether anything calls… |
-| `get_script` | read | The stored config of one script and its `config_hash`. Read this before changing it with patch_script or update_script. |
+| `get_script` | admin | The stored config of one script and its `config_hash`. Read this before changing it with patch_script or update_script. |
 | `list_scripts` | read | Every script with its state, mode and last run. `editable` is false for scripts defined in configuration.yaml. |
 | `patch_script` | write, admin | Change parts of a script without sending the rest. This is the preferred way to edit an existing one: read it with get_script, then pass its… |
 | `restore_script` | write, admin | Bring back an earlier version of a script, or one that was deleted. The last 10 versions replaced or deleted through this server are kept per… |

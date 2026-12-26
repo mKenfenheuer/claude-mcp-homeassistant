@@ -55,7 +55,7 @@ defined in configuration.yaml.
     input_schema=schema(
         {
             "search": string("Case-insensitive match on name or entity id."),
-            "include_config": boolean("Include each script's full config."),
+            "include_config": boolean("Include each script's full config; administrators only."),
             **PAGING,
         }
     ),
@@ -63,11 +63,12 @@ defined in configuration.yaml.
 async def list_scripts(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """List scripts."""
     hass = context.hass
-    stored = dict(await script_store(hass).async_items())
+    include_config = context.check_include_config(args)
+    stored = dict(await script_store(hass).async_items()) if context.user.is_admin else {}
     search = (args.get("search") or "").lower()
     results = []
     for state in hass.states.async_all(SCRIPT_DOMAIN):
-        if not context.exposure.is_exposed(state.entity_id):
+        if not context.can_read(state.entity_id):
             continue
         object_id = state.entity_id.split(".", 1)[1]
         if search and search not in f"{state.entity_id} {state.name}".lower():
@@ -82,7 +83,7 @@ async def list_scripts(context: ToolContext, args: dict[str, Any]) -> dict[str, 
             "current_runs": state.attributes.get("current"),
             "editable": object_id in stored,
         }
-        if args.get("include_config") and object_id in stored:
+        if include_config and object_id in stored:
             entry["config"] = stored[object_id]
         results.append(entry)
     results.sort(key=lambda item: item["entity_id"])
@@ -105,9 +106,11 @@ patch_script or update_script.
             "path": CONFIG_PATH,
         }
     ),
+    admin=True,
 )
 async def get_script(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Read one script."""
+    context.check_admin()
     object_id = _script_id(args)
     config = await script_store(context.hass).async_get(object_id)
     if config is None:
@@ -311,7 +314,7 @@ async def run_script(context: ToolContext, args: dict[str, Any]) -> dict[str, An
     input_schema=schema(
         {
             "search": string("Case-insensitive match on name or entity id."),
-            "include_config": boolean("Include each scene's full config."),
+            "include_config": boolean("Include each scene's full config; administrators only."),
             **PAGING,
         }
     ),
@@ -319,7 +322,8 @@ async def run_script(context: ToolContext, args: dict[str, Any]) -> dict[str, An
 async def list_scenes(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """List scenes."""
     hass = context.hass
-    stored = dict(await scene_store(hass).async_items())
+    include_config = context.check_include_config(args)
+    stored = dict(await scene_store(hass).async_items()) if context.user.is_admin else {}
     search = (args.get("search") or "").lower()
     by_unique: dict[str, str] = {}
     registry = er.async_get(hass)
@@ -330,7 +334,7 @@ async def list_scenes(context: ToolContext, args: dict[str, Any]) -> dict[str, A
 
     results = []
     for state in hass.states.async_all(SCENE_DOMAIN):
-        if not context.exposure.is_exposed(state.entity_id):
+        if not context.can_read(state.entity_id):
             continue
         if search and search not in f"{state.entity_id} {state.name}".lower():
             continue
@@ -344,7 +348,7 @@ async def list_scenes(context: ToolContext, args: dict[str, Any]) -> dict[str, A
             "entity_count": len(state.attributes.get("entity_id") or []),
             "editable": scene_id in stored if scene_id else False,
         }
-        if args.get("include_config") and scene_id in stored:
+        if include_config and scene_id in stored:
             item["config"] = stored[scene_id]
         results.append(item)
     results.sort(key=lambda item: item["entity_id"])
@@ -367,9 +371,11 @@ The stored config of one scene, including the state it sets per entity, and its
             "path": CONFIG_PATH,
         }
     ),
+    admin=True,
 )
 async def get_scene(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Read one scene."""
+    context.check_admin()
     scene_id = await _scene_id(context, args)
     config = await scene_store(context.hass).async_get(scene_id)
     if config is None:

@@ -96,6 +96,20 @@ class ToolContext:
             if not self.user.permissions.check_entity(entity_id, POLICY_READ):
                 raise NotAllowed(f"User {self.user.name!r} may not read {entity_id}")
 
+    def can_read(self, entity_id: str) -> bool:
+        """Whether an entity is exposed and the user may read it, for filtering lists."""
+        return self.exposure.is_exposed(entity_id) and (
+            self.user.is_admin or self.user.permissions.check_entity(entity_id, POLICY_READ)
+        )
+
+    def check_include_config(self, args: dict[str, Any]) -> bool:
+        """Whether a list should contain configs, which only administrators may read."""
+        if not args.get("include_config"):
+            return False
+        if not self.user.is_admin:
+            raise NotAllowed("`include_config` needs a Home Assistant administrator account.")
+        return True
+
     def check_control(self, *entity_ids: str) -> None:
         """Raise unless the user may control every entity."""
         self.check_exposed(*entity_ids)
