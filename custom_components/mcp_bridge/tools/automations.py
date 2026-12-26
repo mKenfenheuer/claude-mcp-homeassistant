@@ -256,9 +256,11 @@ them - a typo produces an automation that silently never fires.
         }
     ),
     write=True,
+    admin=True,
 )
 async def create_automation(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Create an automation."""
+    context.check_admin()
     config = _collect_config(args)
     if not config.get("alias"):
         raise InvalidInput("`alias` is required")
@@ -308,10 +310,12 @@ replaced rather than appended to.
         }
     ),
     write=True,
+    admin=True,
     destructive=True,
 )
 async def update_automation(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Update an automation."""
+    context.check_admin()
     config_id, _entity_id = await _resolve(context, args)
     store = automation_store(context.hass)
     current = await store.async_get(config_id)

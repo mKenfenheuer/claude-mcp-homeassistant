@@ -122,9 +122,11 @@ Create a script in scripts.yaml and reload it. The config is validated first.
         }
     ),
     write=True,
+    admin=True,
 )
 async def create_script(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Create a script."""
+    context.check_admin()
     config = _collect(args, SCRIPT_FIELDS, ignore={"script_id"})
     if not config.get("sequence"):
         raise InvalidInput("`sequence` is required")
@@ -164,10 +166,12 @@ version, or set `merge` to patch individual keys.
         }
     ),
     write=True,
+    admin=True,
     destructive=True,
 )
 async def update_script(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Update a script."""
+    context.check_admin()
     object_id = _script_id(args)
     store = script_store(context.hass)
     current = await store.async_get(object_id)
@@ -349,9 +353,11 @@ build `entities` from the values you see.
         }
     ),
     write=True,
+    admin=True,
 )
 async def create_scene(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Create a scene."""
+    context.check_admin()
     config = dict(args.get("config") or {})
     for key in ("name", "entities", "icon"):
         if args.get(key) is not None:
@@ -387,10 +393,12 @@ async def create_scene(context: ToolContext, args: dict[str, Any]) -> dict[str, 
         }
     ),
     write=True,
+    admin=True,
     destructive=True,
 )
 async def update_scene(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Update a scene."""
+    context.check_admin()
     scene_id = await _scene_id(context, args)
     store = scene_store(context.hass)
     current = await store.async_get(scene_id)

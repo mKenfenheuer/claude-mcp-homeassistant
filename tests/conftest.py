@@ -102,6 +102,24 @@ async def lovelace(hass, tmp_path, hass_storage):
 
 
 @pytest.fixture
+async def yaml_hass(hass, tmp_path):
+    """Automations, scripts and scenes backed by real, empty YAML files."""
+    hass.config.config_dir = str(tmp_path)
+    (tmp_path / "configuration.yaml").write_text(
+        "automation: !include automations.yaml\n"
+        "script: !include scripts.yaml\n"
+        "scene: !include scenes.yaml\n"
+    )
+    (tmp_path / "automations.yaml").write_text("[]")
+    (tmp_path / "scripts.yaml").write_text("{}")
+    (tmp_path / "scenes.yaml").write_text("[]")
+    for domain in ("homeassistant", "automation", "script", "scene"):
+        assert await async_setup_component(hass, domain, {})
+    await hass.async_block_till_done()
+    return hass
+
+
+@pytest.fixture
 async def bridge(lovelace) -> Bridge:
     """An administrator's connection."""
     return await Bridge(lovelace).login(is_owner=True)

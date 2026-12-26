@@ -16,7 +16,7 @@ dashboards, add-ons, ESPHome devices and a raw WebSocket escape hatch for anythi
 Everything is gated: per tool group, per individual tool, per entity domain, per
 entity, per area and per label — configured in the Home Assistant UI.
 
-> **Status:** v0.3.0, still new code. The full tool surface was exercised end to end
+> **Status:** v0.3.1, still new code. The full tool surface was exercised end to end
 > against Home Assistant 2026.9 for v0.1.0; the dashboard and ESPHome tools added since are covered
 > by automated tests against 2026.10. Read
 > [Security](#security) before you point anything at a production instance.
@@ -225,7 +225,7 @@ administrator. **disruptive** tools are hidden until you enable them.
 
 | Tool | Notes | What it does |
 | --- | --- | --- |
-| `create_automation` | write | Create a new automation in automations.yaml and reload it so it takes effect immediately. The config is validated first and nothing is written if… |
+| `create_automation` | write, admin | Create a new automation in automations.yaml and reload it so it takes effect immediately. The config is validated first and nothing is written if… |
 | `delete_automation` | write, admin | Permanently remove an automation from automations.yaml and drop its entity. The returned `deleted_config` is the only copy left - keep it if you… |
 | `get_automation` | read | The complete stored config of one automation, by entity id, automation id or alias. Read this before updating, and pass the result back with your… |
 | `get_automation_traces` | read | The recent runs of an automation. This is the fastest way to find out why one did not do what was expected: each trace shows which trigger fired,… |
@@ -234,7 +234,7 @@ administrator. **disruptive** tools are hidden until you enable them.
 | `reload_automations` | write | Re-read automations.yaml. The editing tools reload automatically, so you only need this after the file was changed outside Home Assistant, or to… |
 | `set_automation_enabled` | write | Turn an automation on or off. A disabled automation keeps its config but stops reacting to triggers. This is reversible and is usually the right… |
 | `trigger_automation` | write | Run an automation's actions immediately, as if it had been triggered. By default its conditions are skipped, which is what you want for testing;… |
-| `update_automation` | write | Change an existing automation. By default the config is replaced wholesale, so read it with get_automation first and send the complete new… |
+| `update_automation` | write, admin | Change an existing automation. By default the config is replaced wholesale, so read it with get_automation first and send the complete new… |
 | `validate_automation_config` | read | Check an automation config without saving it. Run this before create_automation or update_automation: it catches unknown triggers, bad templates… |
 
 ### Service calls & device control
@@ -360,22 +360,22 @@ in `secrets.yaml` cannot be read, only added or replaced.
 | Tool | Notes | What it does |
 | --- | --- | --- |
 | `apply_scene` | write | Activate a scene, optionally with a transition in seconds. `apply_states` applies a set of states directly without saving a scene first, which is… |
-| `create_scene` | write | Create a scene in scenes.yaml. `entities` maps entity ids to the state they should take, either as a plain state (`"on"`) or an object with… |
+| `create_scene` | write, admin | Create a scene in scenes.yaml. `entities` maps entity ids to the state they should take, either as a plain state (`"on"`) or an object with… |
 | `delete_scene` | write, admin | Permanently remove a scene from scenes.yaml. |
 | `get_scene` | read | The stored config of one scene, including the state it sets per entity. |
 | `list_scenes` | read | Every scene, when it was last applied, and whether it is editable. |
-| `update_scene` | write | Replace a scene's config, or patch parts of it with `merge`. |
+| `update_scene` | write, admin | Replace a scene's config, or patch parts of it with `merge`. |
 
 ### Scripts (incl. create/edit/delete)
 
 | Tool | Notes | What it does |
 | --- | --- | --- |
-| `create_script` | write | Create a script in scripts.yaml and reload it. The config is validated first. `sequence` is required. The entity becomes `script.<script_id>`; if… |
+| `create_script` | write, admin | Create a script in scripts.yaml and reload it. The config is validated first. `sequence` is required. The entity becomes `script.<script_id>`; if… |
 | `delete_script` | write, admin | Permanently remove a script from scripts.yaml. The returned `deleted_config` is the only copy left. Check whether any automation calls this script… |
 | `get_script` | read | The stored config of one script. Read this before updating it. |
 | `list_scripts` | read | Every script with its state, mode and last run. `editable` is false for scripts defined in configuration.yaml. |
 | `run_script` | write | Run a script now. Pass `variables` for a script that declares fields. By default this waits for the script to finish, so failures surface and any… |
-| `update_script` | write | Replace a script's config. Read it with get_script first and send the complete new version, or set `merge` to patch individual keys. |
+| `update_script` | write, admin | Replace a script's config. Read it with get_script first and send the complete new version, or set `merge` to patch individual keys. |
 
 ### Entities & states (read)
 
