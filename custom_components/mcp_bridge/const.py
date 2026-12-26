@@ -50,7 +50,7 @@ SUPPORTED_PROTOCOL_VERSIONS: Final = (
     "2024-11-05",
 )
 LATEST_PROTOCOL_VERSION: Final = SUPPORTED_PROTOCOL_VERSIONS[0]
-SERVER_VERSION: Final = "0.2.0"
+SERVER_VERSION: Final = "0.3.0"
 SESSION_HEADER: Final = "Mcp-Session-Id"
 PROTOCOL_HEADER: Final = "MCP-Protocol-Version"
 SESSION_IDLE_TIMEOUT: Final = 3600
@@ -99,6 +99,7 @@ GROUP_TEMPLATE: Final = "template"
 GROUP_SYSTEM: Final = "system"
 GROUP_DASHBOARD: Final = "dashboard"
 GROUP_SUPERVISOR: Final = "supervisor"
+GROUP_ESPHOME: Final = "esphome"
 GROUP_MEDIA: Final = "media"
 GROUP_EVENTS: Final = "events"
 GROUP_RAW: Final = "raw"
@@ -117,6 +118,7 @@ TOOL_GROUP_LABELS: Final = {
     GROUP_SYSTEM: "System info, logs, repairs, restart",
     GROUP_DASHBOARD: "Lovelace dashboards",
     GROUP_SUPERVISOR: "Supervisor & add-ons",
+    GROUP_ESPHOME: "ESPHome devices (config, firmware, logs)",
     GROUP_MEDIA: "Camera snapshots & media browsing",
     GROUP_EVENTS: "Event bus (fire & listen)",
     GROUP_RAW: "Raw WebSocket API escape hatch",

@@ -32,6 +32,9 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 
+#: Arguments that may hold a secret and must not end up in the log.
+SENSITIVE_ARGUMENTS = frozenset({"password", "value"})
+
 INSTRUCTIONS = f"""\
 This server gives you full control over a Home Assistant instance.
 
@@ -53,6 +56,10 @@ Editing dashboards:
 - Dashboards are large. Call `get_dashboard_config` with `outline`, then with `path` for
   the part you need, then change it with `patch_dashboard_config`. `search_dashboard`
   finds the cards that use an entity. `restore_dashboard_config` undoes a change.
+
+Editing ESPHome devices:
+- Read with `get_esphome_config`, change with `edit_esphome_config`, then check with
+  `validate_esphome_config`. The device only changes with `install_esphome_firmware`.
 
 Discovering what is possible:
 - `list_device_automations` returns the device triggers, conditions and actions
@@ -228,7 +235,11 @@ class MCPServer:
         except (ToolNotFound, ToolDisabled) as err:
             raise JSONRPCError(INVALID_PARAMS, str(err)) from err
 
-        _LOGGER.debug("Calling tool %s with %s", name, arguments)
+        _LOGGER.debug(
+            "Calling tool %s with %s",
+            name,
+            {k: "***" if k in SENSITIVE_ARGUMENTS else v for k, v in arguments.items()},
+        )
         try:
             result = await tool.handler(context, arguments)
         except MCPBridgeError as err:

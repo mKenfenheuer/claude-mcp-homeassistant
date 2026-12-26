@@ -50,7 +50,7 @@ class Bridge:
         )
         return self
 
-    async def rpc(self, name: str, **arguments: Any) -> dict[str, Any]:
+    async def rpc(self, name: str, /, **arguments: Any) -> dict[str, Any]:
         message = {
             "jsonrpc": "2.0",
             "id": 1,
@@ -59,15 +59,15 @@ class Bridge:
         }
         return await self.runtime.server.async_handle(message, SimpleNamespace(), self.context)
 
-    async def text(self, name: str, **arguments: Any) -> str:
+    async def text(self, name: str, /, **arguments: Any) -> str:
         result = (await self.rpc(name, **arguments))["result"]
         assert not result["isError"], result["content"][0]["text"]
         return result["content"][0]["text"]
 
-    async def ok(self, name: str, **arguments: Any) -> Any:
+    async def ok(self, name: str, /, **arguments: Any) -> Any:
         return json.loads(await self.text(name, **arguments))
 
-    async def error(self, name: str, **arguments: Any) -> str:
+    async def error(self, name: str, /, **arguments: Any) -> str:
         result = (await self.rpc(name, **arguments))["result"]
         assert result["isError"], result["content"][0]["text"]
         return result["content"][0]["text"]

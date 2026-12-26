@@ -8,6 +8,7 @@ the MCP tool list and the options UI both read from the registry.
 from . import (  # noqa: F401
     automations,
     dashboards,
+    esphome,
     events,
     helpers,
     history,
@@ -26,6 +27,7 @@ from . import (  # noqa: F401
 __all__ = [
     "automations",
     "dashboards",
+    "esphome",
     "events",
     "helpers",
     "history",

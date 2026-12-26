@@ -27,6 +27,8 @@ from .const import (
     CONF_TOOL_GROUPS,
     DEFAULT_TOOL_GROUPS,
     DOMAIN,
+    GROUP_ESPHOME,
+    GROUP_SUPERVISOR,
     MCP_PATH,
 )
 from .context import ToolContext
@@ -184,6 +186,19 @@ class BridgeRuntime:
                 '"allow disruptive tools" in the MCP Bridge options.'
             )
         return f"{tool.name} is not available."
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Bring the stored options up to date."""
+    if entry.version == 1 and entry.minor_version < 2:
+        # The enabled groups are stored, so a new group would stay off unnoticed. The
+        # ESPHome tools drive an add-on: whoever allows add-on tools gets them too.
+        options = dict(entry.options)
+        groups = options.get(CONF_TOOL_GROUPS)
+        if groups and GROUP_SUPERVISOR in groups and GROUP_ESPHOME not in groups:
+            options[CONF_TOOL_GROUPS] = [*groups, GROUP_ESPHOME]
+        hass.config_entries.async_update_entry(entry, options=options, minor_version=2)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

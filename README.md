@@ -9,15 +9,15 @@ exposes only the Assist intents: turning things on and off, and reading a few st
 It cannot read or write an automation, look at a trace, create a helper, touch the
 registry, or add an integration. This can.
 
-**84 tools across 16 groups**, including the automation editor, the script and scene
+**101 tools across 17 groups**, including the automation editor, the script and scene
 editors, the area/device/entity registries, config flows, history and statistics,
-dashboards, add-ons and a raw WebSocket escape hatch for anything not covered.
+dashboards, add-ons, ESPHome devices and a raw WebSocket escape hatch for anything not covered.
 
 Everything is gated: per tool group, per individual tool, per entity domain, per
 entity, per area and per label — configured in the Home Assistant UI.
 
-> **Status:** v0.2.0, still new code. The full tool surface was exercised end to end
-> against Home Assistant 2026.9 for v0.1.0; the dashboard tools added since are covered
+> **Status:** v0.3.0, still new code. The full tool surface was exercised end to end
+> against Home Assistant 2026.9 for v0.1.0; the dashboard and ESPHome tools added since are covered
 > by automated tests against 2026.10. Read
 > [Security](#security) before you point anything at a production instance.
 
@@ -38,6 +38,7 @@ entity, per area and per label — configured in the Home Assistant UI.
 | History, logbook, long-term statistics | no | yes |
 | Templates | no | yes, render and analyse |
 | Dashboards | no | read, search and patch in parts, with backups |
+| ESPHome device configs, firmware and logs | no | yes, via the Device Builder add-on |
 | Add-ons, backups, error log, repairs | no | yes |
 | Anything else Home Assistant can do | no | `websocket_command` escape hatch |
 | Auth | long-lived token | OAuth 2.1 + PKCE + dynamic registration, or a token |
@@ -131,7 +132,7 @@ only way in.
 | Screen | What it controls |
 | --- | --- |
 | **Tool groups** | Switch whole capabilities on or off. A disabled group is not advertised at all. |
-| **Individual tools** | Every one of the 84 tools, individually. Unchecked tools disappear even if their group is on. |
+| **Individual tools** | Every one of the 101 tools, individually. Unchecked tools disappear even if their group is on. |
 | **Entity exposure** | Which entities clients can see and control: allow or deny by domain, by entity, by area, by label. An explicit include always wins. |
 | **Security** | Read-only mode, disruptive tools, admin-only access, whether long-lived tokens are accepted, response size cap. |
 | **Connected clients** | Which clients hold a token, when they last used it, and a switch to revoke any of them. |
@@ -140,8 +141,8 @@ only way in.
 
 Everything is on except:
 
-- **Disruptive tools** are off: `restart_home_assistant`, `set_state` and
-  `manage_addon` are hidden until you enable them.
+- **Disruptive tools** are off: `restart_home_assistant`, `set_state`,
+  `manage_addon` and `install_esphome_firmware` are hidden until you enable them.
 - `tts`, `stt`, `conversation` and `wake_word` entities are excluded as noise.
 - Hidden and disabled entities are excluded.
 
@@ -260,6 +261,33 @@ Large dashboards are best edited in parts: `get_dashboard_config` with `outline`
 with `path`, then `patch_dashboard_config` with the `config_hash` from that read. If the
 dashboard changed in the meantime, nothing is saved. The last 10 versions replaced through
 these tools are kept per dashboard for `restore_dashboard_config`.
+
+### ESPHome devices (config, firmware, logs)
+
+| Tool | Notes | What it does |
+| --- | --- | --- |
+| `add_esphome_component` | write, admin | Add a component from ESPHome's catalog to a device's YAML and save it. Find the id with search_esphome_components and its fields with… |
+| `cancel_esphome_job` | write, admin | Cancel a queued or running firmware job. A running one may still finish, so check it with get_esphome_job. |
+| `compile_esphome_firmware` | write, admin | Build a device's firmware without installing it. Builds take minutes, so this returns a `job_id` at once; follow it with get_esphome_job. |
+| `create_esphome_device` | write, admin | Create the YAML for a new ESPHome device. Find `board_id` with search_esphome_boards. Wi-Fi is taken from the secrets `wifi_ssid` and… |
+| `edit_esphome_config` | write, admin | Change parts of a device's YAML by exact text replacement. This is the preferred way to edit one: read it with get_esphome_config, then pass… |
+| `get_esphome_component` | admin | The config fields of an ESPHome component, with types, defaults and allowed values. Read this rather than writing component YAML from memory. |
+| `get_esphome_config` | admin | The YAML of an ESPHome device and its `sha256`, which edit_esphome_config and update_esphome_config need. Secrets files cannot be read; use… |
+| `get_esphome_job` | admin | Status, progress and the last output lines of a firmware build or upload. |
+| `get_esphome_logs` | admin | Listen to a device's live log for a few seconds and return what it printed. Use it to check a device after an installation or to see why a… |
+| `install_esphome_firmware` | write, admin, disruptive | Build a device's firmware and flash it onto the device. Returns `job_id` for the build and `upload_job_id` for the upload; follow both with… |
+| `list_esphome_devices` | admin | Every device configured in the ESPHome Device Builder, with its YAML file name (`configuration`), whether it is online, its address and its… |
+| `list_esphome_secret_names` | admin | The names defined in ESPHome's secrets.yaml, without their values. Use one in a config as `!secret <name>`. |
+| `search_esphome_boards` | admin | Search the boards ESPHome knows, by name or chip, for create_esphome_device. |
+| `search_esphome_components` | admin | Search ESPHome's component catalog, e.g. for a sensor model. |
+| `set_esphome_secret` | write, admin | Add a secret to ESPHome's secrets.yaml. Replacing an existing one needs `overwrite`, and the old value is then lost. |
+| `update_esphome_config` | write, admin | Replace a device's whole YAML. Use edit_esphome_config for anything smaller than a rewrite. Read the file with get_esphome_config first and… |
+| `validate_esphome_config` | admin | Check a device's saved YAML with ESPHome itself, without building anything. Run this after every change and before installing. It can take a… |
+
+These tools work through the ESPHome Device Builder add-on, which must be running. Changing a
+config only saves the YAML; the device changes with `install_esphome_firmware`, a disruptive
+tool that is off by default. If a file changed since it was read, nothing is saved. The values
+in `secrets.yaml` cannot be read, only added or replaced.
 
 ### Event bus (fire & listen)
 
@@ -480,6 +508,7 @@ custom_components/mcp_bridge/
   yaml_store.py  automations.yaml / scripts.yaml / scenes.yaml editing
   dashboard_store.py   dashboard locking, conflict detection, backups
   dashboard_config.py  dashboard hash, outline, search, entity references
+  esphome_client.py    calls to the ESPHome Device Builder add-on
   json_patch.py        JSON Pointer and JSON Patch
   exposure.py  entity visibility rules
   registry.py  the tool registry the options UI reads
