@@ -49,6 +49,11 @@ Editing configuration:
   ones are. The `editable` flag in `list_automations` tells you which is which.
 - After editing, `get_automation_traces` shows why an automation did or did not run.
 
+Editing dashboards:
+- Dashboards are large. Call `get_dashboard_config` with `outline`, then with `path` for
+  the part you need, then change it with `patch_dashboard_config`. `search_dashboard`
+  finds the cards that use an entity. `restore_dashboard_config` undoes a change.
+
 Discovering what is possible:
 - `list_device_automations` returns the device triggers, conditions and actions
   Home Assistant itself offers for a device. Prefer these over guessing state triggers.

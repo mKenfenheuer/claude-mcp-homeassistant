@@ -118,6 +118,23 @@ for action, key, val in (("delete", "area_id", area), ("delete", "label_id", lab
         tool = {"area_id": "manage_area", "label_id": "manage_label", "floor_id": "manage_floor"}[key]
         t(tool, {"action": action, key: val})
 
+# --- dashboard lifecycle ---
+dash = {"url_path": "regression-dash"}
+did = payload(t("manage_dashboard", {"action": "create", "title": "Regression", **dash})).get("dashboard", {}).get("id")
+if did:
+    t("save_dashboard_config", {**dash, "config": {"views": [{"title": "One", "cards": []}]}})
+    dhash = payload(t("get_dashboard_config", {**dash, "outline": True})).get("config_hash")
+    ops = [{"op": "add", "path": "/views/0/cards/-",
+            "value": {"type": "tile", "entity": "input_boolean.dev_flag"}}]
+    t("patch_dashboard_config", {**dash, "operations": ops, "expected_hash": dhash, "dry_run": True})
+    patched = payload(t("patch_dashboard_config", {**dash, "operations": ops, "expected_hash": dhash}))
+    t("patch_dashboard_config", {**dash, "operations": ops, "expected_hash": dhash}, expect_error=True)
+    t("search_dashboard", {**dash, "query": "input_boolean.dev_flag"})
+    t("restore_dashboard_config", dash)
+    t("restore_dashboard_config", {**dash, "backup_id": patched.get("backup_id"),
+                                   "expected_hash": patched.get("config_hash")})
+    t("manage_dashboard", {"action": "delete", "dashboard_id": did})
+
 # --- control, events, integrations ---
 t("call_service", {"domain": "input_boolean", "service": "toggle",
                    "target": {"entity_id": "input_boolean.dev_flag"}})

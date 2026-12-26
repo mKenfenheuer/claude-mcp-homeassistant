@@ -25,3 +25,7 @@ class InvalidInput(MCPBridgeError):
 
 class NotAllowed(MCPBridgeError):
     """The authenticated user may not perform this action."""
+
+
+class Conflict(MCPBridgeError):
+    """The target changed since the client last read it."""

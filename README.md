@@ -9,15 +9,16 @@ exposes only the Assist intents: turning things on and off, and reading a few st
 It cannot read or write an automation, look at a trace, create a helper, touch the
 registry, or add an integration. This can.
 
-**81 tools across 16 groups**, including the automation editor, the script and scene
+**84 tools across 16 groups**, including the automation editor, the script and scene
 editors, the area/device/entity registries, config flows, history and statistics,
 dashboards, add-ons and a raw WebSocket escape hatch for anything not covered.
 
 Everything is gated: per tool group, per individual tool, per entity domain, per
 entity, per area and per label — configured in the Home Assistant UI.
 
-> **Status:** v0.1.0, first release. Tested against Home Assistant 2026.9 with the
-> full tool surface exercised end to end, but it is new code. Read
+> **Status:** v0.2.0, still new code. The full tool surface was exercised end to end
+> against Home Assistant 2026.9 for v0.1.0; the dashboard tools added since are covered
+> by automated tests against 2026.10. Read
 > [Security](#security) before you point anything at a production instance.
 
 ---
@@ -36,7 +37,7 @@ entity, per area and per label — configured in the Home Assistant UI.
 | Add or reconfigure an integration | no | yes, via config flows |
 | History, logbook, long-term statistics | no | yes |
 | Templates | no | yes, render and analyse |
-| Dashboards | no | read and write |
+| Dashboards | no | read, search and patch in parts, with backups |
 | Add-ons, backups, error log, repairs | no | yes |
 | Anything else Home Assistant can do | no | `websocket_command` escape hatch |
 | Auth | long-lived token | OAuth 2.1 + PKCE + dynamic registration, or a token |
@@ -130,7 +131,7 @@ only way in.
 | Screen | What it controls |
 | --- | --- |
 | **Tool groups** | Switch whole capabilities on or off. A disabled group is not advertised at all. |
-| **Individual tools** | Every one of the 81 tools, individually. Unchecked tools disappear even if their group is on. |
+| **Individual tools** | Every one of the 84 tools, individually. Unchecked tools disappear even if their group is on. |
 | **Entity exposure** | Which entities clients can see and control: allow or deny by domain, by entity, by area, by label. An explicit include always wins. |
 | **Security** | Read-only mode, disruptive tools, admin-only access, whether long-lived tokens are accepted, response size cap. |
 | **Connected clients** | Which clients hold a token, when they last used it, and a switch to revoke any of them. |
@@ -247,10 +248,18 @@ administrator. **disruptive** tools are hidden until you enable them.
 
 | Tool | Notes | What it does |
 | --- | --- | --- |
-| `get_dashboard_config` | read | The full card configuration of a dashboard. Read this before editing - saving replaces the whole dashboard, so you need the current config to… |
+| `get_dashboard_config` | read | The card configuration of a dashboard, whole or in part: `outline` returns only the structure, `path` only the part at a JSON Pointer. |
 | `list_dashboards` | read | Every Lovelace dashboard, plus the custom resources (JavaScript modules) that are loaded. The default dashboard has no url_path; others are… |
 | `manage_dashboard` | write, admin | Manage dashboards themselves. `create` needs a title and a url_path containing a hyphen (Home Assistant requires one). Deleting a dashboard… |
-| `save_dashboard_config` | write, admin | Replace a dashboard's configuration. This overwrites everything, so always start from get_dashboard_config, change what you need and send the… |
+| `patch_dashboard_config` | write, admin | Change parts of a dashboard without sending the rest. This is the preferred way to edit one: read the structure with get_dashboard_config and… |
+| `restore_dashboard_config` | write, admin | Bring back an earlier version of a dashboard. The last 10 versions replaced by patch_dashboard_config, save_dashboard_config or this tool are… |
+| `save_dashboard_config` | write, admin | Replace a dashboard's whole configuration. This overwrites everything, so use it for new or small dashboards. To change part of an existing one,… |
+| `search_dashboard` | read | Find where a dashboard uses an entity or a text, without reading all of it. Covers nested cards, badges, conditions, actions and templates. |
+
+Large dashboards are best edited in parts: `get_dashboard_config` with `outline`, then
+with `path`, then `patch_dashboard_config` with the `config_hash` from that read. If the
+dashboard changed in the meantime, nothing is saved. The last 10 versions replaced through
+these tools are kept per dashboard for `restore_dashboard_config`.
 
 ### Event bus (fire & listen)
 
@@ -452,6 +461,14 @@ python3 dev/scripts/sse_test.py   # the legacy SSE transport
 python3 dev/scripts/options.py show
 ```
 
+The automated tests need no running instance (Python 3.14):
+
+```bash
+python3.14 -m venv .venv
+.venv/bin/pip install -r requirements_test.txt
+.venv/bin/python -m pytest
+```
+
 The integration is laid out as:
 
 ```
@@ -461,6 +478,9 @@ custom_components/mcp_bridge/
   tools/       the tool implementations, one module per group
   ws.py        runs Home Assistant WebSocket commands in-process as the user
   yaml_store.py  automations.yaml / scripts.yaml / scenes.yaml editing
+  dashboard_store.py   dashboard locking, conflict detection, backups
+  dashboard_config.py  dashboard hash, outline, search, entity references
+  json_patch.py        JSON Pointer and JSON Patch
   exposure.py  entity visibility rules
   registry.py  the tool registry the options UI reads
 ```

@@ -1,0 +1,4 @@
+pytest-homeassistant-custom-component==0.13.375
+# Left unpinned by the package above, whose fixtures need the versions Home Assistant pins.
+habluetooth==7.1.2
+bluetooth-auto-recovery==1.6.4
