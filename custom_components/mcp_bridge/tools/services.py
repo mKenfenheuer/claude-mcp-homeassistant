@@ -12,7 +12,7 @@ from ..const import GROUP_CONTROL
 from ..context import ToolContext
 from ..errors import InvalidInput, MCPBridgeError
 from ..registry import require, tool
-from ..schema import array, boolean, number, obj, schema, string
+from ..schema import PAGING, array, boolean, number, obj, schema, string
 from .targets import resolve_entity_ids, split_target
 
 
@@ -34,6 +34,7 @@ between integrations. Filter by domain to keep the response small.
             "include_fields": boolean(
                 "Include each service's field schema. Default true.", default=True
             ),
+            **PAGING,
         }
     ),
 )
@@ -71,14 +72,8 @@ async def list_services(context: ToolContext, args: dict[str, Any]) -> dict[str,
             services.append(entry)
 
     services.sort(key=lambda item: item["service"])
-    total = len(services)
-    limited = context.limit(services)
-    return {
-        "count": len(limited),
-        "total_matching": total,
-        "truncated": len(limited) < total,
-        "services": limited,
-    }
+    shown, page = context.page(services, args)
+    return {"count": len(shown), **page, "services": shown}
 
 
 @tool(

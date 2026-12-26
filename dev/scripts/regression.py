@@ -24,6 +24,19 @@ def t(name, args=None, expect_error=False):
     return detail
 
 
+def edit_cycle(kind, ref, operations):
+    """Patch, hit a conflict, delete and restore one automation, script or scene."""
+    old = payload(t(f"get_{kind}", ref)).get("config_hash")
+    args = {**ref, "operations": operations, "expected_hash": old}
+    t(f"patch_{kind}", {**args, "dry_run": True})
+    t(f"patch_{kind}", args)
+    t(f"patch_{kind}", args, expect_error=True)
+    t(f"restore_{kind}", ref)
+    backup = payload(t(f"delete_{kind}", ref)).get("backup_id")
+    t(f"restore_{kind}", {"backup_id": backup})
+    t(f"get_{kind}", ref)
+
+
 def payload(text):
     try:
         return json.loads(text)
@@ -76,6 +89,9 @@ if aid:
     t("get_automation_traces", {"automation_id": aid})
     t("update_automation", {"automation_id": aid, "merge": True, "mode": "restart"})
     t("reload_automations", {})
+    edit_cycle("automation", {"automation_id": aid},
+               [{"op": "replace", "path": "/triggers/0/to", "value": "off"}])
+    t("find_references", {"query": "input_boolean.dev_flag"})
     t("delete_automation", {"automation_id": aid})
 
 # --- script lifecycle ---
@@ -85,6 +101,7 @@ if sid:
     t("get_script", {"script_id": sid})
     t("run_script", {"script_id": sid})
     t("update_script", {"script_id": sid, "merge": True, "mode": "restart"})
+    edit_cycle("script", {"script_id": sid}, [{"op": "add", "path": "/sequence/-", "value": {"delay": 1}}])
     t("delete_script", {"script_id": sid})
 
 # --- scene lifecycle ---
@@ -94,6 +111,8 @@ if scid:
     t("get_scene", {"scene_id": scid})
     t("apply_scene", {"scene_id": scid})
     t("update_scene", {"scene_id": scid, "merge": True, "icon": "mdi:test-tube"})
+    edit_cycle("scene", {"scene_id": scid},
+               [{"op": "replace", "path": "/entities/input_boolean.dev_flag", "value": "off"}])
     t("delete_scene", {"scene_id": scid})
 
 # --- helper lifecycle ---
@@ -102,6 +121,8 @@ hid = payload(t("create_helper", {"domain": "input_text",
 if hid:
     t("update_helper", {"domain": "input_text", "helper_id": hid,
                         "config": {"name": "Regression Text", "max": 50}})
+    gone = payload(t("delete_helper", {"domain": "input_text", "helper_id": hid})).get("backup_id")
+    t("restore_helper", {"domain": "input_text", "backup_id": gone})
     t("delete_helper", {"domain": "input_text", "helper_id": hid})
 
 # --- registry lifecycle ---

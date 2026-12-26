@@ -16,9 +16,17 @@ from homeassistant.helpers import entity_registry as er
 from ..const import GROUP_AUTOMATION
 from ..context import ToolContext
 from ..errors import InvalidInput, MCPBridgeError
+from ..json_patch import parse_pointer, resolve
 from ..registry import require, tool
-from ..schema import anything, array, boolean, integer, obj, schema, string
-from ..yaml_store import async_validate, automation_store, new_config_id
+from ..schema import PAGING, anything, array, boolean, integer, obj, schema, string
+from ..yaml_store import async_validate, automation_store
+from .config_edit import (
+    CONFIG_PATH,
+    EXPECTED_HASH,
+    ConfigKind,
+    config_part,
+    register_config_tools,
+)
 
 CONFIG_FIELDS = {
     "alias": string("Human readable name. Required."),
@@ -93,11 +101,15 @@ async def _resolve(context: ToolContext, args: dict[str, Any]) -> tuple[str, str
 
 
 def _normalise(config: dict[str, Any]) -> dict[str, Any]:
-    """Drop empty keys and the id, which the store owns."""
+    """Drop empty keys and the id, which the store owns.
+
+    Triggers may be empty: Home Assistant requires the key even for an automation
+    that is only run by hand.
+    """
     return {
         key: value
         for key, value in config.items()
-        if key != "id" and value not in (None, [], {}, "")
+        if key != "id" and (value not in (None, [], {}, "") or (key == "triggers" and value == []))
     }
 
 
@@ -115,6 +127,7 @@ can be read and triggered but not changed here.
             "search": string("Case-insensitive match on alias, entity id or description."),
             "enabled_only": boolean("Only automations that are currently on."),
             "include_config": boolean("Include each automation's full config. Verbose."),
+            **PAGING,
         }
     ),
 )
@@ -177,7 +190,8 @@ async def list_automations(context: ToolContext, args: dict[str, Any]) -> dict[s
         results.append(entry)
 
     results.sort(key=lambda item: (item["alias"] or "").lower())
-    return {"count": len(results), "automations": context.limit(results)}
+    shown, page = context.page(results, args)
+    return {"count": len(results), **page, "automations": shown}
 
 
 @tool(
@@ -185,15 +199,16 @@ async def list_automations(context: ToolContext, args: dict[str, Any]) -> dict[s
     group=GROUP_AUTOMATION,
     title="Get automation config",
     description="""
-The complete stored config of one automation, by entity id, automation id or alias.
-Read this before updating, and pass the result back with your changes applied -
-`update_automation` replaces the whole config unless you set `merge`.
+The stored config of one automation, by entity id, automation id or alias, and its
+`config_hash`. Read this before changing it: patch_automation changes parts and needs
+that hash, update_automation replaces the whole config unless you set `merge`.
 """,
     input_schema=schema(
         {
             "automation_id": string("The automation's id, as shown by list_automations."),
             "entity_id": string("The automation entity, e.g. `automation.evening_lights`."),
             "alias": string("The automation's name."),
+            "path": CONFIG_PATH,
         }
     ),
 )
@@ -209,7 +224,7 @@ async def get_automation(context: ToolContext, args: dict[str, Any]) -> dict[str
         "entity_id": entity_id,
         "state": state.state if state else None,
         "last_triggered": state.attributes.get("last_triggered") if state else None,
-        "config": config,
+        **config_part(config, args.get("path")),
     }
 
 
@@ -266,11 +281,16 @@ async def create_automation(context: ToolContext, args: dict[str, Any]) -> dict[
         raise InvalidInput("`alias` is required")
     if not (config.get("actions") or config.get("action") or config.get("use_blueprint")):
         raise InvalidInput("`actions` is required (or `use_blueprint`)")
+    if not (config.get("trigger") or config.get("use_blueprint")):
+        config.setdefault("triggers", [])
 
-    config_id = new_config_id()
-    await async_validate(context.hass, "automation", config_id, config)
-    store = automation_store(context.hass)
-    written = await store.async_save(config_id, config)
+    await async_validate(context.hass, "automation", "new", config)
+
+    async def build(current: dict[str, Any] | None) -> dict[str, Any]:
+        return config
+
+    change = await automation_store(context.hass).async_change(None, build)
+    config_id = change.key
     await _reload(context, config_id)
 
     entity_id = _entity_for_config_id(context, config_id)
@@ -286,7 +306,8 @@ async def create_automation(context: ToolContext, args: dict[str, Any]) -> dict[
         "created": True,
         "automation_id": config_id,
         "entity_id": entity_id,
-        "config": written,
+        "config_hash": change.config_hash,
+        "config": change.config,
     }
 
 
@@ -295,10 +316,11 @@ async def create_automation(context: ToolContext, args: dict[str, Any]) -> dict[
     group=GROUP_AUTOMATION,
     title="Update automation",
     description="""
-Change an existing automation. By default the config is replaced wholesale, so read
-it with get_automation first and send the complete new version. Set `merge` to patch
-only the keys you pass - but note that merging cannot remove a key, and lists are
-replaced rather than appended to.
+Replace an existing automation's config. To change only part of it, use
+patch_automation. Read it with get_automation first, send the complete new version and
+pass its `config_hash` as `expected_hash`. Set `merge` to change only the keys you pass
+- but note that merging cannot remove a key, and lists are replaced rather than
+appended to. The previous version is backed up; restore_automation brings it back.
 """,
     input_schema=schema(
         {
@@ -307,6 +329,7 @@ replaced rather than appended to.
             **CONFIG_FIELDS,
             "config": obj("The whole new config as one object."),
             "merge": boolean("Patch the given keys instead of replacing the config."),
+            "expected_hash": EXPECTED_HASH,
         }
     ),
     write=True,
@@ -317,31 +340,32 @@ async def update_automation(context: ToolContext, args: dict[str, Any]) -> dict[
     """Update an automation."""
     context.check_admin()
     config_id, _entity_id = await _resolve(context, args)
-    store = automation_store(context.hass)
-    current = await store.async_get(config_id)
-    if current is None:
-        raise InvalidInput(
-            f"Automation {config_id} is not in automations.yaml, so it cannot be edited."
-        )
-
     changes = _collect_config(args, ignore={"automation_id", "entity_id", "alias_lookup", "merge"})
-    if not changes:
-        raise InvalidInput("Nothing to change: pass config fields or a `config` object.")
-
     merge = bool(args.get("merge"))
-    candidate = {**_normalise(current), **changes} if merge else changes
-    if not candidate.get("alias"):
-        candidate["alias"] = current.get("alias")
 
-    await async_validate(context.hass, "automation", config_id, candidate)
-    written = await store.async_save(config_id, candidate)
+    async def build(current: dict[str, Any] | None) -> dict[str, Any]:
+        if current is None:
+            raise InvalidInput(
+                f"Automation {config_id} is not in automations.yaml, so it cannot be edited."
+            )
+        candidate = {**current, **changes} if merge else changes
+        if not candidate.get("alias"):
+            candidate["alias"] = current.get("alias")
+        await async_validate(context.hass, "automation", config_id, candidate)
+        return candidate
+
+    change = await automation_store(context.hass).async_change(
+        config_id, build, expected_hash=args.get("expected_hash") or None
+    )
     await _reload(context, config_id)
     return {
         "updated": True,
         "automation_id": config_id,
         "entity_id": _entity_for_config_id(context, config_id),
-        "config": written,
-        "previous_config": current,
+        "config_hash": change.config_hash,
+        "backup_id": change.backup_id,
+        "config": change.config,
+        "previous_config": change.previous,
     }
 
 
@@ -350,14 +374,14 @@ async def update_automation(context: ToolContext, args: dict[str, Any]) -> dict[
     group=GROUP_AUTOMATION,
     title="Delete automation",
     description="""
-Permanently remove an automation from automations.yaml and drop its entity. The
-returned `deleted_config` is the only copy left - keep it if you might want to
-restore it. Confirm with the user before calling this.
+Remove an automation from automations.yaml and drop its entity. The config is backed
+up; restore_automation brings it back. Confirm with the user before calling this.
 """,
     input_schema=schema(
         {
             "automation_id": string("Which automation to delete."),
             "entity_id": string("The automation entity, as an alternative."),
+            "expected_hash": EXPECTED_HASH,
         }
     ),
     write=True,
@@ -366,20 +390,28 @@ restore it. Confirm with the user before calling this.
 )
 async def delete_automation(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Delete an automation."""
+    context.check_admin()
     config_id, entity_id = await _resolve(context, args)
-    store = automation_store(context.hass)
-    current = await store.async_get(config_id)
-    if current is None:
-        raise InvalidInput(f"Automation {config_id} is not in automations.yaml")
 
-    await store.async_delete(config_id)
+    async def build(current: dict[str, Any] | None) -> None:
+        if current is None:
+            raise InvalidInput(f"Automation {config_id} is not in automations.yaml")
+
+    change = await automation_store(context.hass).async_change(
+        config_id, build, expected_hash=args.get("expected_hash") or None
+    )
     # Home Assistant removes the orphaned entity itself when the UI deletes an
     # automation; do the same so the entity does not linger as unavailable.
     registry = er.async_get(context.hass)
     if entity_id and registry.async_get(entity_id):
         registry.async_remove(entity_id)
     await _reload(context)
-    return {"deleted": True, "automation_id": config_id, "deleted_config": current}
+    return {
+        "deleted": True,
+        "automation_id": config_id,
+        "backup_id": change.backup_id,
+        "deleted_config": change.previous,
+    }
 
 
 @tool(
@@ -492,6 +524,10 @@ step-by-step trace of that run.
             "automation_id": string("Which automation."),
             "entity_id": string("The automation entity, as an alternative."),
             "run_id": string("A specific run, from the summary list."),
+            "path": string(
+                "With `run_id`: JSON Pointer of the part of the trace to return, e.g. "
+                "`/trace` for the steps or `/config`."
+            ),
         }
     ),
 )
@@ -503,7 +539,11 @@ async def get_automation_traces(context: ToolContext, args: dict[str, Any]) -> d
             "trace/get",
             {"domain": AUTOMATION_DOMAIN, "item_id": config_id, "run_id": run_id},
         )
-        return {"automation_id": config_id, "entity_id": entity_id, "trace": trace}
+        return {
+            "automation_id": config_id,
+            "entity_id": entity_id,
+            "trace": resolve(trace, parse_pointer(args.get("path") or "")),
+        }
 
     traces = await context.ws.call(
         "trace/list", {"domain": AUTOMATION_DOMAIN, "item_id": config_id}
@@ -594,3 +634,20 @@ async def _reload(context: ToolContext, config_id: str | None = None) -> None:
     await context.hass.services.async_call(
         AUTOMATION_DOMAIN, SERVICE_RELOAD, data, blocking=True, context=context.ha_context
     )
+
+
+async def _resolve_id(context: ToolContext, args: dict[str, Any]) -> str:
+    """The config id an edit refers to."""
+    return (await _resolve(context, args))[0]
+
+
+register_config_tools(
+    ConfigKind(
+        name="automation",
+        group=GROUP_AUTOMATION,
+        store=automation_store,
+        resolve=_resolve_id,
+        reload=_reload,
+        example='[{"op": "replace", "path": "/triggers/0/to", "value": "off"}]',
+    )
+)

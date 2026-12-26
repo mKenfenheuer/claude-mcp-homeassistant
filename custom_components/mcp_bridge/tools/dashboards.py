@@ -2,40 +2,22 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from typing import Any
 
-from homeassistant.core import split_entity_id
-from homeassistant.helpers import entity_registry as er
-
+from ..backups import without_config
+from ..config_utils import compact, config_hash, normalize
 from ..const import DEFAULT_MAX_CHARS, GROUP_DASHBOARD
 from ..context import ToolContext
-from ..dashboard_config import (
-    compact,
-    config_hash,
-    entity_references,
-    normalize,
-    outline,
-    search,
-)
-from ..dashboard_store import DashboardStore, async_load_config, check_hash
+from ..dashboard_config import outline, search
+from ..dashboard_store import DashboardStore, async_load_config
 from ..errors import InvalidInput, MCPBridgeError
-from ..json_patch import apply_patch, format_pointer, parse_pointer, resolve
+from ..json_patch import apply_patch, parse_pointer, resolve
 from ..mcp.results import TextResult
 from ..registry import require, tool
-from ..schema import anything, array, boolean, integer, obj, schema, string
+from ..schema import PAGING, boolean, integer, obj, schema, string
+from .config_edit import DRY_RUN, EXPECTED_HASH, OPERATIONS, flag, patch_summary, preview
 
 URL_PATH = string("Which dashboard. Omit for the default one.")
-
-
-def _flag(args: dict[str, Any], name: str) -> bool:
-    """An optional boolean argument, false by default."""
-    value = args.get(name)
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise InvalidInput(f"`{name}` must be true or false")
-    return value
 
 
 @tool(
@@ -106,7 +88,7 @@ async def get_dashboard_config(context: ToolContext, args: dict[str, Any]) -> Te
     """Read a dashboard config, or a part of it."""
     url_path = args.get("url_path")
     path = args.get("path")
-    want_outline = _flag(args, "outline")
+    want_outline = flag(args, "outline")
     max_chars = args.get("max_chars")
     if max_chars is None:
         if path is not None or want_outline:
@@ -183,6 +165,7 @@ case-insensitive substring.
         {
             "url_path": URL_PATH,
             "query": string("An entity id, or any text."),
+            **PAGING,
         },
         ["query"],
     ),
@@ -198,67 +181,16 @@ async def search_dashboard(context: ToolContext, args: dict[str, Any]) -> TextRe
         raise InvalidInput("This dashboard is auto-generated and has no stored configuration")
 
     found = search(config, query.strip())
-    hits: list[dict[str, Any]] = []
-    size = 0
-    for hit in context.limit(found):
-        size += len(compact(hit))
-        if size > DEFAULT_MAX_CHARS:
-            break
-        hits.append(hit)
+    hits, page = context.page(found, args)
     return _compact_result(
         {
             "url_path": args.get("url_path"),
             "config_hash": config_hash(config),
             "total": len(found),
-            "truncated": len(hits) < len(found),
+            **page,
             "hits": hits,
         }
     )
-
-
-def _missing_entity_warnings(context: ToolContext, before: Any, after: Any) -> list[str]:
-    """Warn about entity ids that `after` uses more often than `before` and do not exist."""
-    known = Counter(entity_id for entity_id, _, _ in entity_references(before))
-    added: dict[str, list[str]] = {}
-    certain: set[str] = set()
-    for entity_id, tokens, is_certain in entity_references(after):
-        added.setdefault(entity_id, []).append(format_pointer(tokens))
-        if is_certain:
-            certain.add(entity_id)
-
-    registry = er.async_get(context.hass)
-    domains = {split_entity_id(entity_id)[0] for entity_id in registry.entities}
-    domains.update(state.domain for state in context.hass.states.async_all())
-
-    warnings = []
-    for entity_id, pointers in added.items():
-        if len(pointers) <= known[entity_id]:
-            continue
-        if context.hass.states.get(entity_id) or registry.async_get(entity_id):
-            continue
-        domain, object_id = split_entity_id(entity_id)
-        if entity_id not in certain and (
-            domain not in domains or context.hass.services.has_service(domain, object_id)
-        ):
-            continue
-        shown = ", ".join(pointers[:3]) + (", ..." if len(pointers) > 3 else "")
-        warnings.append(f"Entity {entity_id} does not exist (used at {shown})")
-    return warnings
-
-
-def _preview(config: Any, paths: list[str]) -> list[dict[str, Any]]:
-    """The new values at the changed paths, leaving out what would be too long."""
-    preview = []
-    budget = DEFAULT_MAX_CHARS
-    for path in paths:
-        value = resolve(config, parse_pointer(path))
-        size = len(compact(value))
-        if size <= budget:
-            budget -= size
-            preview.append({"path": path, "value": value})
-        else:
-            preview.append({"path": path, "size": size, "omitted": True})
-    return preview
 
 
 @tool(
@@ -283,29 +215,9 @@ parts used to be. Use the returned `config_hash` for the next patch.
     input_schema=schema(
         {
             "url_path": URL_PATH,
-            "operations": array(
-                "The JSON Patch operations.",
-                obj(
-                    "One operation.",
-                    {
-                        "op": string(
-                            "What to do.", enum=["add", "remove", "replace", "move", "test"]
-                        ),
-                        "path": string("JSON Pointer of the target."),
-                        "from": string("JSON Pointer of the source, for `move`."),
-                        "value": anything("The value, for `add`, `replace` and `test`."),
-                    },
-                    required=["op", "path"],
-                ),
-                minItems=1,
-            ),
-            "expected_hash": string(
-                "The `config_hash` from your last read. If the dashboard has changed since, "
-                "nothing is saved."
-            ),
-            "dry_run": boolean(
-                "Check the patch and show the resulting parts without saving. Default false."
-            ),
+            "operations": OPERATIONS,
+            "expected_hash": EXPECTED_HASH,
+            "dry_run": DRY_RUN,
         },
         ["operations", "expected_hash"],
     ),
@@ -316,7 +228,7 @@ parts used to be. Use the returned `config_hash` for the next patch.
 async def patch_dashboard_config(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Apply a JSON Patch to a dashboard config."""
     operations, expected_hash = require(args, "operations", "expected_hash")
-    dry_run = _flag(args, "dry_run")
+    dry_run = flag(args, "dry_run")
     context.check_admin()
     dashboard = DashboardStore.resolve(context, args.get("url_path"))
     dashboard.check_writable()
@@ -328,7 +240,7 @@ async def patch_dashboard_config(context: ToolContext, args: dict[str, Any]) -> 
                 "This dashboard is auto-generated, so there is nothing to patch. "
                 "save_dashboard_config gives it a stored configuration."
             )
-        check_hash(current, expected_hash)
+        dashboard.check_hash(current, expected_hash)
         patch = apply_patch(current, operations)
         config = normalize(patch.document)
         if not isinstance(config, dict) or not (
@@ -338,21 +250,19 @@ async def patch_dashboard_config(context: ToolContext, args: dict[str, Any]) -> 
                 "The patched config would have no `views` list. Nothing was saved."
             )
 
-        changed_paths = list(dict.fromkeys(format_pointer(t) for t in patch.changed))
+        summary = patch_summary(context.hass, patch, current, config)
         result: dict[str, Any] = {
             "saved": False,
             "url_path": args.get("url_path"),
             "config_hash": expected_hash,
-            "changed_paths": changed_paths,
-            "removed_paths": [format_pointer(t) for t in patch.removed],
-            "warnings": _missing_entity_warnings(context, current, config),
+            **summary,
             "backup_id": None,
         }
         new_hash = config_hash(config)
         if dry_run:
             result["dry_run"] = True
             result["resulting_hash"] = new_hash
-            result["preview"] = _preview(config, changed_paths)
+            result["preview"] = preview(config, summary["changed_paths"])
         elif new_hash == expected_hash:
             result["note"] = "The operations change nothing, so there was nothing to save."
         else:
@@ -400,8 +310,7 @@ async def restore_dashboard_config(context: ToolContext, args: dict[str, Any]) -
             "url_path": url_path,
             "config_hash": None if current is None else config_hash(current),
             "backups": [
-                {key: value for key, value in backup.items() if key != "config"}
-                for backup in await dashboard.async_backups()
+                without_config(backup) for backup in await dashboard.async_backups()
             ],
         }
 
@@ -411,7 +320,7 @@ async def restore_dashboard_config(context: ToolContext, args: dict[str, Any]) -
         expected_hash = args.get("expected_hash") or None
         if current is not None and expected_hash is None:
             raise InvalidInput("Missing required argument: 'expected_hash'")
-        check_hash(current, expected_hash)
+        dashboard.check_hash(current, expected_hash)
         for backup in await dashboard.async_backups():
             if backup["backup_id"] == backup_id:
                 break
@@ -445,10 +354,7 @@ entity renders as an error for the user.
         {
             "config": obj("The complete new dashboard configuration."),
             "url_path": URL_PATH,
-            "expected_hash": string(
-                "The `config_hash` from your last read. If the dashboard has changed since, "
-                "nothing is saved."
-            ),
+            "expected_hash": EXPECTED_HASH,
         },
         ["config"],
     ),
@@ -474,7 +380,7 @@ async def save_dashboard_config(context: ToolContext, args: dict[str, Any]) -> d
     async with dashboard.lock:
         current = await dashboard.async_load()
         if args.get("expected_hash"):
-            check_hash(current, args["expected_hash"])
+            dashboard.check_hash(current, args["expected_hash"])
         saved = await dashboard.async_save(current, config)
     return {
         "saved": True,
@@ -490,7 +396,10 @@ async def save_dashboard_config(context: ToolContext, args: dict[str, Any]) -> d
     title="Create, update or delete a dashboard",
     description="""
 Manage dashboards themselves. `create` needs a title and a url_path containing a
-hyphen (Home Assistant requires one). Deleting a dashboard discards its cards.
+hyphen (Home Assistant requires one).
+
+`delete` backs up the cards first. To bring a deleted dashboard back, create one with
+the same `url_path` and use restore_dashboard_config on it.
 """,
     input_schema=schema(
         {
@@ -531,8 +440,7 @@ async def manage_dashboard(context: ToolContext, args: dict[str, Any]) -> dict[s
         raise InvalidInput("`dashboard_id` is required to update or delete")
 
     if action == "delete":
-        await context.ws.call("lovelace/dashboards/delete", {"dashboard_id": dashboard_id})
-        return {"deleted": dashboard_id}
+        return await _delete_dashboard(context, dashboard_id)
     if action == "update":
         if not payload:
             raise InvalidInput("Nothing to change")
@@ -541,3 +449,20 @@ async def manage_dashboard(context: ToolContext, args: dict[str, Any]) -> dict[s
         )
         return {"updated": True, "dashboard": updated}
     raise InvalidInput("`action` must be create, update or delete")
+
+
+async def _delete_dashboard(context: ToolContext, dashboard_id: str) -> dict[str, Any]:
+    """Delete a dashboard, keeping a backup of its cards."""
+    listed = await context.ws.call("lovelace/dashboards/list")
+    item = next((item for item in listed if item.get("id") == dashboard_id), None)
+    if item is None:
+        raise InvalidInput(
+            f"There is no dashboard with the id {dashboard_id!r} that can be deleted. "
+            "See list_dashboards."
+        )
+    dashboard = DashboardStore.resolve(context, item["url_path"])
+    async with dashboard.lock:
+        current = await dashboard.async_load()
+        backup_id = None if current is None else await dashboard.async_backup(current)
+        await context.ws.call("lovelace/dashboards/delete", {"dashboard_id": dashboard_id})
+    return {"deleted": dashboard_id, "dashboard": item, "backup_id": backup_id}

@@ -8,8 +8,8 @@ from typing import Any
 from ..const import GROUP_SYSTEM
 from ..context import ToolContext
 from ..errors import InvalidInput, MCPBridgeError
-from ..registry import require, tool
-from ..schema import boolean, integer, schema, string
+from ..registry import tool
+from ..schema import PAGING, boolean, integer, schema, string
 
 
 @tool(
@@ -75,6 +75,7 @@ of home-assistant.log, which has more detail including tracebacks.
             "lines": integer("How many raw log lines to include. Default 100.", default=100),
             "include_raw_log": boolean("Include the raw log tail. Default true.", default=True),
             "search": string("Only lines and entries containing this text."),
+            **PAGING,
         }
     ),
     admin=True,
@@ -96,14 +97,20 @@ async def get_error_log(context: ToolContext, args: dict[str, Any]) -> dict[str,
         if not search or search in str(entry.get("message", "")).lower()
         or search in str(entry.get("name", "")).lower()
     ]
-    result["entries"] = context.limit(filtered)
-    result["entry_count"] = len(filtered)
+    raw_log = args.get("include_raw_log", True)
+    result["entries"], page = context.page(filtered, args, share=0.45 if raw_log else 0.9)
+    result |= {"entry_count": len(filtered), **page}
 
-    if args.get("include_raw_log", True):
+    if raw_log:
         lines = int(args.get("lines", 100))
         result["log_tail"] = await context.hass.async_add_executor_job(
             _tail_log, context.hass.config.path("home-assistant.log"), lines, search
         )
+        if isinstance(result["log_tail"], list):
+            # The end of the log is what matters, so page through it backwards.
+            tail, page = context.page(result["log_tail"][::-1], {"limit": lines}, share=0.45)
+            result["log_tail"] = tail[::-1]
+            result["log_tail_truncated"] = page["truncated"]
     return result
 
 

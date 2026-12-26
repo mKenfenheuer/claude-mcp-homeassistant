@@ -9,8 +9,9 @@ from homeassistant.auth.models import RefreshToken, User
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.core import Context, HomeAssistant
 
-from .const import CONF_MAX_RESULTS, DEFAULT_MAX_RESULTS
-from .errors import NotAllowed, NotExposed
+from .config_utils import compact
+from .const import CONF_MAX_CHARS, CONF_MAX_RESULTS, DEFAULT_MAX_CHARS, DEFAULT_MAX_RESULTS
+from .errors import InvalidInput, NotAllowed, NotExposed
 from .exposure import Exposure
 from .ws import WebSocketInvoker
 
@@ -41,10 +42,39 @@ class ToolContext:
         """Cap on list-shaped responses."""
         return int(self.options.get(CONF_MAX_RESULTS, DEFAULT_MAX_RESULTS))
 
-    def limit(self, items: list[Any], requested: int | None = None) -> list[Any]:
-        """Truncate a result list to the configured maximum."""
-        cap = min(requested or self.max_results, self.max_results)
-        return items[:cap]
+    @property
+    def max_chars(self) -> int:
+        """Cap on the length of an answer; 0 means unlimited."""
+        return int(self.options.get(CONF_MAX_CHARS, DEFAULT_MAX_CHARS))
+
+    def page(
+        self, items: list[Any], args: dict[str, Any], *, share: float = 0.9
+    ) -> tuple[list[Any], dict[str, Any]]:
+        """Pick the items to return, and the fields telling the client what is missing.
+
+        Stops at the configured number of items, or when they fill `share` of the
+        longest allowed answer. At least one item is always returned.
+        """
+        for name in ("limit", "offset"):
+            value = args.get(name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise InvalidInput(f"`{name}` must be a non-negative integer")
+        offset = args.get("offset") or 0
+        cap = min(args.get("limit") or self.max_results, self.max_results)
+        budget = self.max_chars * share if self.max_chars else float("inf")
+        selected: list[Any] = []
+        for item in items[offset : offset + cap]:
+            budget -= len(compact(item)) + 1
+            if selected and budget < 0:
+                break
+            selected.append(item)
+        end = offset + len(selected)
+        info: dict[str, Any] = {"total_matching": len(items), "truncated": end < len(items)}
+        if end < len(items):
+            info["next_offset"] = end
+        return selected, info
 
     # Permissions -------------------------------------------------------------
     def check_exposed(self, *entity_ids: str) -> None:

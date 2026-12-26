@@ -1,4 +1,4 @@
-"""Inspect a Lovelace config: hash it, outline it, search it, find its entities.
+"""Inspect a Lovelace config: outline it and search it.
 
 Everything here works on plain JSON data. Custom cards can nest anything
 anywhere, so nothing assumes a shape beyond what Home Assistant itself defines.
@@ -6,16 +6,9 @@ anywhere, so nothing assumes a shape beyond what Home Assistant itself defines.
 
 from __future__ import annotations
 
-import hashlib
-import json
-import re
-from collections.abc import Callable, Iterator
 from typing import Any
 
-from homeassistant.core import valid_entity_id
-from homeassistant.helpers.json import json_bytes
-
-from .errors import InvalidInput
+from .config_utils import text_matcher
 from .json_patch import Tokens, format_pointer
 
 #: Titles and names are for orientation only, so long ones are cut.
@@ -31,38 +24,6 @@ _CONTAINER_KEYS = {
     "elements": "element",
     "chips": "chip",
 }
-#: Keys that always hold entity ids.
-_ENTITY_KEYS = frozenset({"entity", "entity_id", "entities", "camera_image"})
-#: Keys whose values look like entity ids but name an action.
-_ACTION_KEYS = frozenset({"action", "service", "perform_action"})
-
-_TEMPLATE_MARKERS = ("{{", "{%", "[[[")
-_QUOTED_ENTITY = re.compile(r"""['"]([a-z0-9_]+\.[a-z0-9_]+)['"]""")
-_STATES_ENTITY = re.compile(r"\bstates\.([a-z0-9_]+\.[a-z0-9_]+)")
-
-
-# Serialising -----------------------------------------------------------------
-def compact(value: Any) -> str:
-    """Serialise the way dashboard parts are delivered to the client."""
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
-def config_hash(config: Any) -> str:
-    """SHA-256 over the canonical form: sorted keys, no whitespace, UTF-8."""
-    text = json.dumps(config, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def normalize(config: Any) -> Any:
-    """A copy of `config` exactly as Home Assistant will store and return it.
-
-    Raises for values Home Assistant cannot store. It would otherwise only fail
-    after replacing the config in memory.
-    """
-    try:
-        return json.loads(json_bytes(config))
-    except (TypeError, ValueError) as err:
-        raise InvalidInput(f"The config cannot be stored as JSON: {err}") from err
 
 
 # Outline ---------------------------------------------------------------------
@@ -131,18 +92,6 @@ def outline(config: Any) -> dict[str, Any]:
 
 
 # Search ----------------------------------------------------------------------
-def _matcher(query: str) -> tuple[Callable[[str], bool], bool]:
-    """Build the text test, and say whether the query is an entity id.
-
-    An entity id matches as a whole, so `light.desk` does not find `light.desk_2`.
-    """
-    if valid_entity_id(query):
-        pattern = re.compile(rf"(?<!\w){re.escape(query)}(?!\w)")
-        return lambda text: pattern.search(text) is not None, True
-    needle = query.casefold()
-    return lambda text: needle in text.casefold(), False
-
-
 def _container_kind(tokens: Tokens, parent_kind: str) -> str | None:
     """What the value at `tokens` is, if it is something worth reporting."""
     if len(tokens) == 2 and tokens[0] == "views":
@@ -162,7 +111,7 @@ def search(config: Any, query: str) -> list[dict[str, Any]]:
     A match is reported on the innermost of them, together with the exact
     location of the matching values.
     """
-    matches, is_entity = _matcher(query)
+    pattern, is_entity = text_matcher(query)
     hits: dict[Tokens, dict[str, Any]] = {}
 
     def record(tokens: Tokens, owner: tuple[Tokens, str, Any]) -> None:
@@ -191,43 +140,14 @@ def search(config: Any, query: str) -> list[dict[str, Any]]:
         if isinstance(node, dict):
             for key, value in node.items():
                 # Some custom cards key their options by entity id.
-                if is_entity and matches(key):
+                if is_entity and pattern.search(key):
                     record((*tokens, key), owner)
                 walk(value, (*tokens, key), owner)
         elif isinstance(node, list):
             for index, value in enumerate(node):
                 walk(value, (*tokens, str(index)), owner)
-        elif isinstance(node, str) and matches(node):
+        elif isinstance(node, str) and pattern.search(node):
             record(tokens, owner)
 
     walk(config, (), ((), "dashboard", config))
     return list(hits.values())
-
-
-# Entity references -----------------------------------------------------------
-def entity_references(
-    node: Any, tokens: Tokens = (), key: str = ""
-) -> Iterator[tuple[str, Tokens, bool]]:
-    """Yield (entity id, location, certain) for everything that looks like one.
-
-    `certain` is false when only the text's shape suggests an entity id, which is
-    also true of a file name such as `floor.png`.
-    """
-    if isinstance(node, dict):
-        for name, value in node.items():
-            if valid_entity_id(name):
-                yield name, (*tokens, name), False
-            yield from entity_references(value, (*tokens, name), name)
-    elif isinstance(node, list):
-        for index, value in enumerate(node):
-            yield from entity_references(value, (*tokens, str(index)), key)
-    elif isinstance(node, str):
-        if any(marker in node for marker in _TEMPLATE_MARKERS):
-            found = {*_QUOTED_ENTITY.findall(node), *_STATES_ENTITY.findall(node)}
-            for entity_id in sorted(found):
-                if valid_entity_id(entity_id):
-                    yield entity_id, tokens, False
-        elif key not in _ACTION_KEYS:
-            for part in node.split(","):
-                if valid_entity_id(part.strip()):
-                    yield part.strip(), tokens, key in _ENTITY_KEYS

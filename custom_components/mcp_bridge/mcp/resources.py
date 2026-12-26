@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import json
+from dataclasses import replace
 from typing import Any
 from urllib.parse import unquote
 
 from homeassistant.helpers import area_registry as ar, device_registry as dr, floor_registry as fr
 
+from ..config_utils import compact
+from ..const import CONF_MAX_CHARS
 from ..context import ToolContext
 from ..errors import InvalidInput
 
@@ -75,6 +77,8 @@ async def async_read(context: ToolContext, uri: str) -> dict[str, Any]:
     if not uri.startswith("homeassistant://"):
         raise InvalidInput(f"Unsupported resource URI: {uri!r}")
     path = uri.removeprefix("homeassistant://")
+    # A resource has no parameters, so the client could not ask for the next page.
+    context = replace(context, options={**context.options, CONF_MAX_CHARS: 0})
 
     from ..tools import states as states_tools  # noqa: PLC0415
     from ..tools import services as services_tools  # noqa: PLC0415
@@ -103,7 +107,7 @@ async def async_read(context: ToolContext, uri: str) -> dict[str, Any]:
             {
                 "uri": uri,
                 "mimeType": "application/json",
-                "text": json.dumps(payload, indent=2, default=str, ensure_ascii=False),
+                "text": compact(payload),
             }
         ]
     }

@@ -59,6 +59,15 @@ def entity_id(description: str = "A Home Assistant entity id, e.g. `light.kitche
     return string(description, pattern=r"^[a-z_0-9]+\.[a-z_0-9]+$")
 
 
+#: Arguments of every tool that returns a long list, read by `ToolContext.page`.
+PAGING: dict[str, Any] = {
+    "limit": integer("Maximum number of items to return.", minimum=1),
+    "offset": integer(
+        "Skip this many items. Pass the `next_offset` of a truncated answer.", minimum=0
+    ),
+}
+
+
 def schema(
     properties: dict[str, Any] | None = None,
     required: list[str] | None = None,

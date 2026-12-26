@@ -6,8 +6,9 @@ from typing import Any
 
 from ..const import GROUP_RAW
 from ..context import ToolContext
+from ..json_patch import parse_pointer, resolve
 from ..registry import require, tool
-from ..schema import integer, number, obj, schema, string
+from ..schema import PAGING, integer, number, obj, schema, string
 
 
 @tool(
@@ -19,7 +20,7 @@ Every WebSocket API command this instance supports. Anything the Home Assistant
 frontend can do is in here, so when no dedicated tool covers what you need, look for
 a command and call it with `websocket_command`.
 """,
-    input_schema=schema({"search": string("Case-insensitive substring match.")}),
+    input_schema=schema({"search": string("Case-insensitive substring match."), **PAGING}),
 )
 async def list_websocket_commands(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """List WebSocket commands."""
@@ -27,10 +28,12 @@ async def list_websocket_commands(context: ToolContext, args: dict[str, Any]) ->
     commands = [
         command for command in context.ws.available_commands if not search or search in command
     ]
+    shown, page = context.page(commands, args)
     return {
         "count": len(commands),
         "total": len(context.ws.available_commands),
-        "commands": context.limit(commands, 1000),
+        **page,
+        "commands": shown,
     }
 
 
@@ -58,6 +61,10 @@ Use `list_websocket_commands` to find a command name.
                 "For subscription commands, how many events to collect. Default 0."
             ),
             "timeout": number("Seconds to wait for the result. Default 30."),
+            "path": string(
+                "JSON Pointer of the part of the result to return, for results that are too "
+                "long as a whole."
+            ),
         },
         ["type"],
     ),
@@ -69,10 +76,12 @@ async def websocket_command(context: ToolContext, args: dict[str, Any]) -> Any:
     """Call a WebSocket command."""
     (command,) = require(args, "type")
     context.check_admin()
+    # Checked first: the command must not run and then fail over a typo here.
+    path = parse_pointer(args.get("path") or "")
     result = await context.ws.call(
         str(command),
         args.get("payload") or {},
         wait_events=int(args.get("wait_events") or 0),
         timeout=float(args.get("timeout") or 30.0),
     )
-    return {"type": command, "result": result}
+    return {"type": command, "result": resolve(result, path)}

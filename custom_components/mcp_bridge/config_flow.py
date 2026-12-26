@@ -27,12 +27,14 @@ from .const import (
     CONF_INCLUDE_AREAS,
     CONF_INCLUDE_ENTITIES,
     CONF_INCLUDE_LABELS,
+    CONF_MAX_CHARS,
     CONF_MAX_RESULTS,
     CONF_READ_ONLY,
     CONF_REQUIRE_ADMIN,
     CONF_REVOKE_CLIENTS,
     CONF_TOOL_GROUPS,
     DEFAULT_EXCLUDED_DOMAINS,
+    DEFAULT_MAX_CHARS,
     DEFAULT_MAX_RESULTS,
     DEFAULT_TOOL_GROUPS,
     DOMAIN,
@@ -57,6 +59,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     CONF_REQUIRE_ADMIN: False,
     CONF_ALLOW_HA_TOKENS: True,
     CONF_MAX_RESULTS: DEFAULT_MAX_RESULTS,
+    CONF_MAX_CHARS: DEFAULT_MAX_CHARS,
 }
 
 
@@ -280,6 +283,16 @@ class MCPBridgeOptionsFlow(OptionsFlow):
                             min=10, max=5000, step=10, mode=selector.NumberSelectorMode.BOX
                         )
                     ),
+                    vol.Optional(
+                        CONF_MAX_CHARS, default=self.options[CONF_MAX_CHARS]
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0,
+                            max=1_000_000,
+                            step=1000,
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
                 }
             ),
         )
@@ -345,6 +358,6 @@ class MCPBridgeOptionsFlow(OptionsFlow):
     async def _async_save(self, changes: dict[str, Any]) -> ConfigFlowResult:
         """Persist the changed options."""
         merged = {**self.options, **changes}
-        if CONF_MAX_RESULTS in merged:
-            merged[CONF_MAX_RESULTS] = int(merged[CONF_MAX_RESULTS])
+        for key in (CONF_MAX_RESULTS, CONF_MAX_CHARS):
+            merged[key] = int(merged[key])
         return self.async_create_entry(data=merged)

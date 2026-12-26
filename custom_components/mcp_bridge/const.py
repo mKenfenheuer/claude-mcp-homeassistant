@@ -11,8 +11,11 @@ NAME: Final = "MCP Bridge"
 STORAGE_KEY: Final = f"{DOMAIN}.auth"
 STORAGE_VERSION: Final = 1
 DASHBOARD_BACKUP_KEY: Final = f"{DOMAIN}.dashboard_backups"
-DASHBOARD_BACKUP_VERSION: Final = 1
-MAX_DASHBOARD_BACKUPS: Final = 10
+CONFIG_BACKUP_KEY: Final = f"{DOMAIN}.config_backups"
+BACKUP_STORAGE_VERSION: Final = 1
+MAX_BACKUPS_PER_ITEM: Final = 10
+#: Deleted items keep their backups, so a file needs a limit of its own.
+MAX_BACKUPS_PER_FILE: Final = 500
 
 # HTTP paths ------------------------------------------------------------------
 BASE_PATH: Final = f"/{DOMAIN}"
@@ -50,7 +53,7 @@ SUPPORTED_PROTOCOL_VERSIONS: Final = (
     "2024-11-05",
 )
 LATEST_PROTOCOL_VERSION: Final = SUPPORTED_PROTOCOL_VERSIONS[0]
-SERVER_VERSION: Final = "0.3.1"
+SERVER_VERSION: Final = "0.4.0"
 SESSION_HEADER: Final = "Mcp-Session-Id"
 PROTOCOL_HEADER: Final = "MCP-Protocol-Version"
 SESSION_IDLE_TIMEOUT: Final = 3600
@@ -79,10 +82,11 @@ CONF_ALLOW_DANGEROUS: Final = "allow_dangerous"
 CONF_REQUIRE_ADMIN: Final = "require_admin"
 CONF_ALLOW_HA_TOKENS: Final = "allow_ha_tokens"
 CONF_MAX_RESULTS: Final = "max_results"
+CONF_MAX_CHARS: Final = "max_chars"
 CONF_REVOKE_CLIENTS: Final = "revoke_clients"
 
 DEFAULT_MAX_RESULTS: Final = 500
-#: Longest dashboard answer, in characters. Clients cut off much longer ones.
+#: Longest answer, in characters. Clients cut off much longer ones.
 DEFAULT_MAX_CHARS: Final = 40_000
 
 # Tool groups -----------------------------------------------------------------

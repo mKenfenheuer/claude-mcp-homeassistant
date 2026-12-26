@@ -9,16 +9,16 @@ exposes only the Assist intents: turning things on and off, and reading a few st
 It cannot read or write an automation, look at a trace, create a helper, touch the
 registry, or add an integration. This can.
 
-**101 tools across 17 groups**, including the automation editor, the script and scene
+**109 tools across 17 groups**, including the automation editor, the script and scene
 editors, the area/device/entity registries, config flows, history and statistics,
 dashboards, add-ons, ESPHome devices and a raw WebSocket escape hatch for anything not covered.
 
 Everything is gated: per tool group, per individual tool, per entity domain, per
 entity, per area and per label — configured in the Home Assistant UI.
 
-> **Status:** v0.3.1, still new code. The full tool surface was exercised end to end
-> against Home Assistant 2026.9 for v0.1.0; the dashboard and ESPHome tools added since are covered
-> by automated tests against 2026.10. Read
+> **Status:** v0.4.0, still new code. The core tools are exercised end to end against
+> Home Assistant 2026.12, and everything that edits configuration is covered by automated
+> tests. The ESPHome tools are only tested against a stand-in for the add-on. Read
 > [Security](#security) before you point anything at a production instance.
 
 ---
@@ -30,7 +30,7 @@ entity, per area and per label — configured in the Home Assistant UI.
 | Read states | yes | yes |
 | Control devices | Assist intents only | every service, with full parameter schemas |
 | Read an automation | no | yes |
-| Create / edit / delete automations | no | yes, validated, stays UI-editable |
+| Create / edit / delete automations | no | yes, validated, in parts, with backups, stays UI-editable |
 | Automation traces (why did it not run?) | no | yes |
 | Scripts, scenes, helpers | no | full CRUD |
 | Areas, floors, labels, devices, entity registry | no | full CRUD |
@@ -132,9 +132,9 @@ only way in.
 | Screen | What it controls |
 | --- | --- |
 | **Tool groups** | Switch whole capabilities on or off. A disabled group is not advertised at all. |
-| **Individual tools** | Every one of the 101 tools, individually. Unchecked tools disappear even if their group is on. |
+| **Individual tools** | Every one of the 109 tools, individually. Unchecked tools disappear even if their group is on. |
 | **Entity exposure** | Which entities clients can see and control: allow or deny by domain, by entity, by area, by label. An explicit include always wins. |
-| **Security** | Read-only mode, disruptive tools, admin-only access, whether long-lived tokens are accepted, response size cap. |
+| **Security** | Read-only mode, disruptive tools, admin-only access, whether long-lived tokens are accepted, how many items and characters an answer may have. |
 | **Connected clients** | Which clients hold a token, when they last used it, and a switch to revoke any of them. |
 
 ### Defaults
@@ -216,6 +216,24 @@ neither dynamic client registration nor PKCE — which most MCP clients require.
 
 ---
 
+## Editing safely
+
+- **Change parts, not everything.** The `patch_*` tools take a JSON Patch, so a client sends
+  only what changes. All operations apply, or none.
+- **No lost updates.** Reading returns a `config_hash`. Passed back as `expected_hash`, it makes
+  the change fail if someone else saved in the meantime. Patches require it.
+- **Backups.** The last 10 versions of every automation, script, scene, helper and dashboard
+  replaced or deleted through this server are kept in Home Assistant's storage, at most 500 per
+  kind. The `restore_*` tools list them and bring them back. Changes made in the Home Assistant UI are not backed up.
+- **References.** `find_references` shows what uses an entity before you rename or delete it.
+
+Long lists come in pages (`next_offset`), and other answers longer than the limit, 40,000
+characters by default, are refused with a hint on how to ask for less. A change that was carried
+out never turns into an error over this; its answer is shortened. Only `get_dashboard_config`
+without `path` and `outline`, and `get_esphome_config`, may be longer.
+
+---
+
 ## Tool reference
 
 Tools marked **write** change something. **admin** needs a Home Assistant
@@ -226,15 +244,17 @@ administrator. **disruptive** tools are hidden until you enable them.
 | Tool | Notes | What it does |
 | --- | --- | --- |
 | `create_automation` | write, admin | Create a new automation in automations.yaml and reload it so it takes effect immediately. The config is validated first and nothing is written if… |
-| `delete_automation` | write, admin | Permanently remove an automation from automations.yaml and drop its entity. The returned `deleted_config` is the only copy left - keep it if you… |
-| `get_automation` | read | The complete stored config of one automation, by entity id, automation id or alias. Read this before updating, and pass the result back with your… |
+| `delete_automation` | write, admin | Remove an automation from automations.yaml and drop its entity. The config is backed up; restore_automation brings it back. Confirm with the… |
+| `get_automation` | read | The stored config of one automation, by entity id, automation id or alias, and its `config_hash`. Read this before changing it: patch_automation… |
 | `get_automation_traces` | read | The recent runs of an automation. This is the fastest way to find out why one did not do what was expected: each trace shows which trigger fired,… |
 | `list_automations` | read | Every automation with its state, mode, when it last ran, and whether it is editable. `editable` is false for automations defined in… |
 | `list_device_automations` | read | The device triggers, conditions and actions Home Assistant offers for a device - the same list the UI automation editor shows under "Device". |
+| `patch_automation` | write, admin | Change parts of an automation without sending the rest. This is the preferred way to edit an existing one: read it with get_automation, then… |
 | `reload_automations` | write | Re-read automations.yaml. The editing tools reload automatically, so you only need this after the file was changed outside Home Assistant, or to… |
+| `restore_automation` | write, admin | Bring back an earlier version of an automation, or one that was deleted. The last 10 versions replaced or deleted through this server are kept… |
 | `set_automation_enabled` | write | Turn an automation on or off. A disabled automation keeps its config but stops reacting to triggers. This is reversible and is usually the right… |
 | `trigger_automation` | write | Run an automation's actions immediately, as if it had been triggered. By default its conditions are skipped, which is what you want for testing;… |
-| `update_automation` | write, admin | Change an existing automation. By default the config is replaced wholesale, so read it with get_automation first and send the complete new… |
+| `update_automation` | write, admin | Replace an existing automation's config. To change only part of it, use patch_automation. Read it with get_automation first, send the complete… |
 | `validate_automation_config` | read | Check an automation config without saving it. Run this before create_automation or update_automation: it catches unknown triggers, bad templates… |
 
 ### Service calls & device control
@@ -301,10 +321,11 @@ in `secrets.yaml` cannot be read, only added or replaced.
 
 | Tool | Notes | What it does |
 | --- | --- | --- |
-| `create_helper` | write | Create a helper entity. Helpers are the usual way to give an automation state of its own: a toggle to enable a feature, a number to hold a… |
-| `delete_helper` | write, admin | Permanently remove a helper. Anything referring to it - automations, scripts, dashboards, templates - will break, so check for references first,… |
-| `list_helpers` | read | Every helper entity grouped by type, with its stored config. Only helpers created through the UI or this API are editable; ones defined in… |
-| `update_helper` | write | Change a helper's configuration. Pass the complete set of fields: a helper update replaces the stored config, so omitted optional fields fall back… |
+| `create_helper` | write, admin | Create a helper entity. Helpers are the usual way to give an automation state of its own: a toggle to enable a feature, a number to hold a… |
+| `delete_helper` | write, admin | Remove a helper. Anything referring to it - automations, scripts, dashboards, templates - will break, so check with find_references first. The… |
+| `list_helpers` | read | Every helper entity grouped by type, with its stored config and `config_hash`. Only helpers created through the UI or this API are editable;… |
+| `restore_helper` | write, admin | Bring back an earlier config of a helper, or a helper that was deleted. The last 10 versions replaced or deleted through this server are kept… |
+| `update_helper` | write, admin | Change a helper's configuration. Pass the complete set of fields: a helper update replaces the stored config, so omitted optional fields fall… |
 
 ### History, logbook & statistics
 
@@ -346,6 +367,7 @@ in `secrets.yaml` cannot be read, only added or replaced.
 
 | Tool | Notes | What it does |
 | --- | --- | --- |
+| `find_references` | admin | Everything that uses an entity: automations, scripts, scenes, dashboards, groups, persons and the options of integrations such as template or… |
 | `list_areas` | read | The organisational structure of the home: floors, the areas on them, and the labels in use. Area and label ids are what the other tools and… |
 | `list_devices` | read | Physical devices and the entities they provide. Use this when a request is about a thing rather than a reading - one device usually owns several… |
 | `manage_area` | write, admin | Manage areas. `create` needs a name; `update` and `delete` need an area_id. Deleting an area does not delete the devices in it, it only unassigns… |
@@ -361,21 +383,25 @@ in `secrets.yaml` cannot be read, only added or replaced.
 | --- | --- | --- |
 | `apply_scene` | write | Activate a scene, optionally with a transition in seconds. `apply_states` applies a set of states directly without saving a scene first, which is… |
 | `create_scene` | write, admin | Create a scene in scenes.yaml. `entities` maps entity ids to the state they should take, either as a plain state (`"on"`) or an object with… |
-| `delete_scene` | write, admin | Permanently remove a scene from scenes.yaml. |
-| `get_scene` | read | The stored config of one scene, including the state it sets per entity. |
+| `delete_scene` | write, admin | Remove a scene from scenes.yaml. The config is backed up; restore_scene brings it back. |
+| `get_scene` | read | The stored config of one scene, including the state it sets per entity, and its `config_hash`. Read this before changing it with patch_scene or… |
 | `list_scenes` | read | Every scene, when it was last applied, and whether it is editable. |
-| `update_scene` | write, admin | Replace a scene's config, or patch parts of it with `merge`. |
+| `patch_scene` | write, admin | Change parts of a scene without sending the rest. This is the preferred way to edit an existing one: read it with get_scene, then pass its… |
+| `restore_scene` | write, admin | Bring back an earlier version of a scene, or one that was deleted. The last 10 versions replaced or deleted through this server are kept per… |
+| `update_scene` | write, admin | Replace a scene's config, or individual keys of it with `merge`. To change single entities, use patch_scene. Read it with get_scene first and… |
 
 ### Scripts (incl. create/edit/delete)
 
 | Tool | Notes | What it does |
 | --- | --- | --- |
 | `create_script` | write, admin | Create a script in scripts.yaml and reload it. The config is validated first. `sequence` is required. The entity becomes `script.<script_id>`; if… |
-| `delete_script` | write, admin | Permanently remove a script from scripts.yaml. The returned `deleted_config` is the only copy left. Check whether any automation calls this script… |
-| `get_script` | read | The stored config of one script. Read this before updating it. |
+| `delete_script` | write, admin | Remove a script from scripts.yaml. The config is backed up; restore_script brings it back. Check with find_references whether anything calls… |
+| `get_script` | read | The stored config of one script and its `config_hash`. Read this before changing it with patch_script or update_script. |
 | `list_scripts` | read | Every script with its state, mode and last run. `editable` is false for scripts defined in configuration.yaml. |
+| `patch_script` | write, admin | Change parts of a script without sending the rest. This is the preferred way to edit an existing one: read it with get_script, then pass its… |
+| `restore_script` | write, admin | Bring back an earlier version of a script, or one that was deleted. The last 10 versions replaced or deleted through this server are kept per… |
 | `run_script` | write | Run a script now. Pass `variables` for a script that declares fields. By default this waits for the script to finish, so failures surface and any… |
-| `update_script` | write, admin | Replace a script's config. Read it with get_script first and send the complete new version, or set `merge` to patch individual keys. |
+| `update_script` | write, admin | Replace a script's config. To change only part of it, use patch_script. Read it with get_script first, send the complete new version and pass… |
 
 ### Entities & states (read)
 
@@ -507,7 +533,9 @@ custom_components/mcp_bridge/
   ws.py        runs Home Assistant WebSocket commands in-process as the user
   yaml_store.py  automations.yaml / scripts.yaml / scenes.yaml editing
   dashboard_store.py   dashboard locking, conflict detection, backups
-  dashboard_config.py  dashboard hash, outline, search, entity references
+  dashboard_config.py  dashboard outline and search
+  config_utils.py      config hash, conflict check, text search, entity references
+  backups.py           earlier versions of replaced and deleted configs
   esphome_client.py    calls to the ESPHome Device Builder add-on
   json_patch.py        JSON Pointer and JSON Patch
   exposure.py  entity visibility rules

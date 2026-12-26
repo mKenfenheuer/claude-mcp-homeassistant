@@ -11,9 +11,16 @@ from homeassistant.helpers import entity_registry as er
 from ..const import GROUP_SCENE, GROUP_SCRIPT
 from ..context import ToolContext
 from ..errors import InvalidInput
-from ..registry import require, tool
-from ..schema import anything, array, boolean, obj, schema, string
+from ..registry import tool
+from ..schema import PAGING, anything, array, boolean, obj, schema, string
 from ..yaml_store import async_validate, new_config_id, scene_store, script_store
+from .config_edit import (
+    CONFIG_PATH,
+    EXPECTED_HASH,
+    ConfigKind,
+    config_part,
+    register_config_tools,
+)
 
 SCRIPT_DOMAIN = "script"
 SCENE_DOMAIN = "scene"
@@ -49,6 +56,7 @@ defined in configuration.yaml.
         {
             "search": string("Case-insensitive match on name or entity id."),
             "include_config": boolean("Include each script's full config."),
+            **PAGING,
         }
     ),
 )
@@ -78,18 +86,23 @@ async def list_scripts(context: ToolContext, args: dict[str, Any]) -> dict[str, 
             entry["config"] = stored[object_id]
         results.append(entry)
     results.sort(key=lambda item: item["entity_id"])
-    return {"count": len(results), "scripts": context.limit(results)}
+    shown, page = context.page(results, args)
+    return {"count": len(results), **page, "scripts": shown}
 
 
 @tool(
     name="get_script",
     group=GROUP_SCRIPT,
     title="Get script config",
-    description="The stored config of one script. Read this before updating it.",
+    description="""
+The stored config of one script and its `config_hash`. Read this before changing it with
+patch_script or update_script.
+""",
     input_schema=schema(
         {
             "script_id": string("The script's object id, e.g. `morning_routine`."),
             "entity_id": string("The script entity, e.g. `script.morning_routine`."),
+            "path": CONFIG_PATH,
         }
     ),
 )
@@ -102,7 +115,11 @@ async def get_script(context: ToolContext, args: dict[str, Any]) -> dict[str, An
             f"Script {object_id!r} is not in scripts.yaml, so it is defined in "
             "configuration.yaml and cannot be edited here."
         )
-    return {"script_id": object_id, "entity_id": f"{SCRIPT_DOMAIN}.{object_id}", "config": config}
+    return {
+        "script_id": object_id,
+        "entity_id": f"{SCRIPT_DOMAIN}.{object_id}",
+        **config_part(config, args.get("path")),
+    }
 
 
 @tool(
@@ -131,20 +148,24 @@ async def create_script(context: ToolContext, args: dict[str, Any]) -> dict[str,
     if not config.get("sequence"):
         raise InvalidInput("`sequence` is required")
     object_id = args.get("script_id") or _slugify(str(config.get("alias") or ""))
-    store = script_store(context.hass)
-    if await store.async_get(object_id) is not None:
-        raise InvalidInput(
-            f"Script {object_id!r} already exists. Use update_script, or pass a different script_id."
-        )
 
-    await async_validate(context.hass, "script", object_id, config)
-    written = await store.async_save(object_id, config)
+    async def build(current: dict[str, Any] | None) -> dict[str, Any]:
+        if current is not None:
+            raise InvalidInput(
+                f"Script {object_id!r} already exists. Use update_script, or pass a different "
+                "script_id."
+            )
+        await async_validate(context.hass, "script", object_id, config)
+        return config
+
+    change = await script_store(context.hass).async_change(object_id, build)
     await _reload(context, SCRIPT_DOMAIN)
     return {
         "created": True,
         "script_id": object_id,
         "entity_id": f"{SCRIPT_DOMAIN}.{object_id}",
-        "config": written,
+        "config_hash": change.config_hash,
+        "config": change.config,
     }
 
 
@@ -153,8 +174,10 @@ async def create_script(context: ToolContext, args: dict[str, Any]) -> dict[str,
     group=GROUP_SCRIPT,
     title="Update script",
     description="""
-Replace a script's config. Read it with get_script first and send the complete new
-version, or set `merge` to patch individual keys.
+Replace a script's config. To change only part of it, use patch_script. Read it with
+get_script first, send the complete new version and pass its `config_hash` as
+`expected_hash`, or set `merge` to replace individual keys. The previous version is
+backed up; restore_script brings it back.
 """,
     input_schema=schema(
         {
@@ -163,6 +186,7 @@ version, or set `merge` to patch individual keys.
             **SCRIPT_FIELDS,
             "config": obj("The whole new config as one object."),
             "merge": boolean("Patch the given keys instead of replacing the config."),
+            "expected_hash": EXPECTED_HASH,
         }
     ),
     write=True,
@@ -173,21 +197,26 @@ async def update_script(context: ToolContext, args: dict[str, Any]) -> dict[str,
     """Update a script."""
     context.check_admin()
     object_id = _script_id(args)
-    store = script_store(context.hass)
-    current = await store.async_get(object_id)
-    if current is None:
-        raise InvalidInput(f"Script {object_id!r} is not in scripts.yaml")
-
     changes = _collect(args, SCRIPT_FIELDS, ignore={"script_id", "entity_id"})
-    candidate = {**current, **changes} if args.get("merge") else changes
-    await async_validate(context.hass, "script", object_id, candidate)
-    written = await store.async_save(object_id, candidate)
+
+    async def build(current: dict[str, Any] | None) -> dict[str, Any]:
+        if current is None:
+            raise InvalidInput(f"Script {object_id!r} is not in scripts.yaml")
+        candidate = {**current, **changes} if args.get("merge") else changes
+        await async_validate(context.hass, "script", object_id, candidate)
+        return candidate
+
+    change = await script_store(context.hass).async_change(
+        object_id, build, expected_hash=args.get("expected_hash") or None
+    )
     await _reload(context, SCRIPT_DOMAIN)
     return {
         "updated": True,
         "script_id": object_id,
-        "config": written,
-        "previous_config": current,
+        "config_hash": change.config_hash,
+        "backup_id": change.backup_id,
+        "config": change.config,
+        "previous_config": change.previous,
     }
 
 
@@ -196,13 +225,14 @@ async def update_script(context: ToolContext, args: dict[str, Any]) -> dict[str,
     group=GROUP_SCRIPT,
     title="Delete script",
     description="""
-Permanently remove a script from scripts.yaml. The returned `deleted_config` is the
-only copy left. Check whether any automation calls this script before deleting it.
+Remove a script from scripts.yaml. The config is backed up; restore_script brings it
+back. Check with find_references whether anything calls this script before deleting it.
 """,
     input_schema=schema(
         {
             "script_id": string("Which script."),
             "entity_id": string("The script entity, as an alternative."),
+            "expected_hash": EXPECTED_HASH,
         }
     ),
     write=True,
@@ -211,18 +241,27 @@ only copy left. Check whether any automation calls this script before deleting i
 )
 async def delete_script(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Delete a script."""
+    context.check_admin()
     object_id = _script_id(args)
-    store = script_store(context.hass)
-    current = await store.async_get(object_id)
-    if current is None:
-        raise InvalidInput(f"Script {object_id!r} is not in scripts.yaml")
-    await store.async_delete(object_id)
+
+    async def build(current: dict[str, Any] | None) -> None:
+        if current is None:
+            raise InvalidInput(f"Script {object_id!r} is not in scripts.yaml")
+
+    change = await script_store(context.hass).async_change(
+        object_id, build, expected_hash=args.get("expected_hash") or None
+    )
     entity_id = f"{SCRIPT_DOMAIN}.{object_id}"
     registry = er.async_get(context.hass)
     if registry.async_get(entity_id):
         registry.async_remove(entity_id)
     await _reload(context, SCRIPT_DOMAIN)
-    return {"deleted": True, "script_id": object_id, "deleted_config": current}
+    return {
+        "deleted": True,
+        "script_id": object_id,
+        "backup_id": change.backup_id,
+        "deleted_config": change.previous,
+    }
 
 
 @tool(
@@ -273,6 +312,7 @@ async def run_script(context: ToolContext, args: dict[str, Any]) -> dict[str, An
         {
             "search": string("Case-insensitive match on name or entity id."),
             "include_config": boolean("Include each scene's full config."),
+            **PAGING,
         }
     ),
 )
@@ -308,18 +348,23 @@ async def list_scenes(context: ToolContext, args: dict[str, Any]) -> dict[str, A
             item["config"] = stored[scene_id]
         results.append(item)
     results.sort(key=lambda item: item["entity_id"])
-    return {"count": len(results), "scenes": context.limit(results)}
+    shown, page = context.page(results, args)
+    return {"count": len(results), **page, "scenes": shown}
 
 
 @tool(
     name="get_scene",
     group=GROUP_SCENE,
     title="Get scene config",
-    description="The stored config of one scene, including the state it sets per entity.",
+    description="""
+The stored config of one scene, including the state it sets per entity, and its
+`config_hash`. Read this before changing it with patch_scene or update_scene.
+""",
     input_schema=schema(
         {
             "scene_id": string("The scene's id, from list_scenes."),
             "entity_id": string("The scene entity, e.g. `scene.movie_night`."),
+            "path": CONFIG_PATH,
         }
     ),
 )
@@ -329,7 +374,7 @@ async def get_scene(context: ToolContext, args: dict[str, Any]) -> dict[str, Any
     config = await scene_store(context.hass).async_get(scene_id)
     if config is None:
         raise InvalidInput(f"Scene {scene_id!r} is not in scenes.yaml")
-    return {"scene_id": scene_id, "config": config}
+    return {"scene_id": scene_id, **config_part(config, args.get("path"))}
 
 
 @tool(
@@ -369,18 +414,30 @@ async def create_scene(context: ToolContext, args: dict[str, Any]) -> dict[str, 
         raise InvalidInput("`entities` must be a non-empty object of entity_id -> state")
     context.check_control(*entities)
 
-    scene_id = new_config_id()
-    store = scene_store(context.hass)
-    written = await store.async_save(scene_id, config)
+    await async_validate(context.hass, "scene", "new", config)
+
+    async def build(current: dict[str, Any] | None) -> dict[str, Any]:
+        return config
+
+    change = await scene_store(context.hass).async_change(None, build)
     await _reload(context, SCENE_DOMAIN)
-    return {"created": True, "scene_id": scene_id, "config": written}
+    return {
+        "created": True,
+        "scene_id": change.key,
+        "config_hash": change.config_hash,
+        "config": change.config,
+    }
 
 
 @tool(
     name="update_scene",
     group=GROUP_SCENE,
     title="Update scene",
-    description="Replace a scene's config, or patch parts of it with `merge`.",
+    description="""
+Replace a scene's config, or individual keys of it with `merge`. To change single
+entities, use patch_scene. Read it with get_scene first and pass its `config_hash` as
+`expected_hash`. The previous version is backed up; restore_scene brings it back.
+""",
     input_schema=schema(
         {
             "scene_id": string("Which scene."),
@@ -390,6 +447,7 @@ async def create_scene(context: ToolContext, args: dict[str, Any]) -> dict[str, 
             "icon": string("New icon."),
             "config": obj("The whole new config as one object."),
             "merge": boolean("Patch the given keys instead of replacing the config."),
+            "expected_hash": EXPECTED_HASH,
         }
     ),
     write=True,
@@ -400,11 +458,6 @@ async def update_scene(context: ToolContext, args: dict[str, Any]) -> dict[str, 
     """Update a scene."""
     context.check_admin()
     scene_id = await _scene_id(context, args)
-    store = scene_store(context.hass)
-    current = await store.async_get(scene_id)
-    if current is None:
-        raise InvalidInput(f"Scene {scene_id!r} is not in scenes.yaml")
-
     changes = dict(args.get("config") or {})
     for key in ("name", "entities", "icon"):
         if args.get(key) is not None:
@@ -414,21 +467,39 @@ async def update_scene(context: ToolContext, args: dict[str, Any]) -> dict[str, 
     if isinstance(changes.get("entities"), dict):
         context.check_control(*changes["entities"])
 
-    candidate = {**current, **changes} if args.get("merge") else changes
-    written = await store.async_save(scene_id, candidate)
+    async def build(current: dict[str, Any] | None) -> dict[str, Any]:
+        if current is None:
+            raise InvalidInput(f"Scene {scene_id!r} is not in scenes.yaml")
+        candidate = {**current, **changes} if args.get("merge") else changes
+        await async_validate(context.hass, "scene", scene_id, candidate)
+        return candidate
+
+    change = await scene_store(context.hass).async_change(
+        scene_id, build, expected_hash=args.get("expected_hash") or None
+    )
     await _reload(context, SCENE_DOMAIN)
-    return {"updated": True, "scene_id": scene_id, "config": written, "previous_config": current}
+    return {
+        "updated": True,
+        "scene_id": scene_id,
+        "config_hash": change.config_hash,
+        "backup_id": change.backup_id,
+        "config": change.config,
+        "previous_config": change.previous,
+    }
 
 
 @tool(
     name="delete_scene",
     group=GROUP_SCENE,
     title="Delete scene",
-    description="Permanently remove a scene from scenes.yaml.",
+    description="""
+Remove a scene from scenes.yaml. The config is backed up; restore_scene brings it back.
+""",
     input_schema=schema(
         {
             "scene_id": string("Which scene."),
             "entity_id": string("The scene entity, as an alternative."),
+            "expected_hash": EXPECTED_HASH,
         }
     ),
     write=True,
@@ -437,14 +508,23 @@ async def update_scene(context: ToolContext, args: dict[str, Any]) -> dict[str, 
 )
 async def delete_scene(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Delete a scene."""
+    context.check_admin()
     scene_id = await _scene_id(context, args)
-    store = scene_store(context.hass)
-    current = await store.async_get(scene_id)
-    if current is None:
-        raise InvalidInput(f"Scene {scene_id!r} is not in scenes.yaml")
-    await store.async_delete(scene_id)
+
+    async def build(current: dict[str, Any] | None) -> None:
+        if current is None:
+            raise InvalidInput(f"Scene {scene_id!r} is not in scenes.yaml")
+
+    change = await scene_store(context.hass).async_change(
+        scene_id, build, expected_hash=args.get("expected_hash") or None
+    )
     await _reload(context, SCENE_DOMAIN)
-    return {"deleted": True, "scene_id": scene_id, "deleted_config": current}
+    return {
+        "deleted": True,
+        "scene_id": scene_id,
+        "backup_id": change.backup_id,
+        "deleted_config": change.previous,
+    }
 
 
 @tool(
@@ -558,3 +638,40 @@ async def _reload(context: ToolContext, domain: str) -> None:
     await context.hass.services.async_call(
         domain, SERVICE_RELOAD, {}, blocking=True, context=context.ha_context
     )
+
+
+async def _resolve_script(context: ToolContext, args: dict[str, Any]) -> str:
+    """The script an edit refers to."""
+    return _script_id(args)
+
+
+async def _reload_scripts(context: ToolContext, script_id: str) -> None:
+    """Load a changed script."""
+    await _reload(context, SCRIPT_DOMAIN)
+
+
+async def _reload_scenes(context: ToolContext, scene_id: str) -> None:
+    """Load a changed scene."""
+    await _reload(context, SCENE_DOMAIN)
+
+
+register_config_tools(
+    ConfigKind(
+        name="script",
+        group=GROUP_SCRIPT,
+        store=script_store,
+        resolve=_resolve_script,
+        reload=_reload_scripts,
+        example='[{"op": "add", "path": "/sequence/-", "value": {"delay": "00:00:05"}}]',
+    )
+)
+register_config_tools(
+    ConfigKind(
+        name="scene",
+        group=GROUP_SCENE,
+        store=scene_store,
+        resolve=_scene_id,
+        reload=_reload_scenes,
+        example='[{"op": "replace", "path": "/entities/light.desk", "value": "off"}]',
+    )
+)

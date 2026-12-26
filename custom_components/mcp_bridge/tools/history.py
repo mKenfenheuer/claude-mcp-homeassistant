@@ -11,7 +11,7 @@ from ..const import GROUP_HISTORY
 from ..context import ToolContext
 from ..errors import InvalidInput
 from ..registry import require, tool
-from ..schema import array, boolean, enum, integer, schema, string
+from ..schema import PAGING, array, boolean, enum, schema, string
 
 TIME_HELP = (
     "ISO 8601 timestamp, or a relative shorthand like `-2h`, `-30m`, `-7d`. "
@@ -110,6 +110,9 @@ async def get_history(context: ToolContext, args: dict[str, Any]) -> dict[str, A
 The human-readable event log: what happened, when, and what caused it. Logbook
 entries name the automation or user behind a change, which makes this the right tool
 for "why did the light turn on at 3am".
+
+For the next page of a truncated answer, also pass its `start_time` back: a relative
+start would have moved on.
 """,
     input_schema=schema(
         {
@@ -117,6 +120,7 @@ for "why did the light turn on at 3am".
             "device_ids": array("Limit to these devices."),
             "start_time": string(TIME_HELP),
             "end_time": string("ISO 8601 timestamp. Defaults to now."),
+            **PAGING,
         }
     ),
 )
@@ -135,10 +139,12 @@ async def get_logbook(context: ToolContext, args: dict[str, Any]) -> dict[str, A
 
     events = await context.ws.call("logbook/get_events", payload)
     entries = events if isinstance(events, list) else []
+    shown, page = context.page(entries, args)
     return {
         "start_time": payload["start_time"],
         "count": len(entries),
-        "entries": context.limit(entries),
+        **page,
+        "entries": shown,
     }
 
 
@@ -156,6 +162,7 @@ statistics rather than history.
         {
             "statistic_type": enum("Filter by type.", ["mean", "sum"]),
             "search": string("Case-insensitive match on the statistic id or name."),
+            **PAGING,
         }
     ),
 )
@@ -172,7 +179,9 @@ async def list_statistics(context: ToolContext, args: dict[str, Any]) -> dict[st
         for item in items or []
         if not search or search in str(item.get("statistic_id", "")).lower()
     ]
-    return {"count": len(matching), "statistics": context.limit(matching)}
+    matching.sort(key=lambda item: str(item.get("statistic_id")))
+    shown, page = context.page(matching, args)
+    return {"count": len(matching), **page, "statistics": shown}
 
 
 @tool(

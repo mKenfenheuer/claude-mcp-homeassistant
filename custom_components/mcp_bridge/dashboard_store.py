@@ -3,22 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from homeassistant.helpers.storage import Store
-from homeassistant.util import dt as dt_util
-
-from .const import (
-    DASHBOARD_BACKUP_KEY,
-    DASHBOARD_BACKUP_VERSION,
-    DOMAIN,
-    MAX_DASHBOARD_BACKUPS,
-)
+from .backups import BackupStore
+from .config_utils import check_hash, config_hash, normalize
+from .const import DASHBOARD_BACKUP_KEY, DOMAIN
 from .context import ToolContext
-from .dashboard_config import compact, config_hash, normalize
-from .errors import Conflict, InvalidInput, MCPBridgeError
+from .errors import InvalidInput, MCPBridgeError
 from .ws import WebSocketCommandError
 
 LOVELACE_DOMAIN = "lovelace"
@@ -35,23 +27,6 @@ async def async_load_config(context: ToolContext, url_path: str | None) -> Any:
         return None
 
 
-def check_hash(current: Any, expected_hash: str | None) -> None:
-    """Raise unless `current` is the version the client last read."""
-    actual = None if current is None else config_hash(current)
-    if expected_hash == actual:
-        return
-    if actual is None:
-        raise Conflict(
-            "Conflict: this dashboard has no stored configuration (any more), so "
-            "`expected_hash` cannot match. Nothing was saved."
-        )
-    raise Conflict(
-        "Conflict: the dashboard changed since you read it, so nothing was saved. "
-        f"The current config_hash is {actual}. Read the affected parts again with "
-        "get_dashboard_config before retrying; pointers may have shifted."
-    )
-
-
 @dataclass(slots=True)
 class DashboardStore:
     """One dashboard, as resolved from its url_path."""
@@ -62,9 +37,9 @@ class DashboardStore:
     #: Home Assistant's own id of the dashboard; None for the default one.
     dashboard_id: str | None
 
-    @classmethod
-    def resolve(cls, context: ToolContext, url_path: str | None) -> DashboardStore:
-        """Find a dashboard the way Home Assistant does."""
+    @staticmethod
+    def _loaded(context: ToolContext) -> dict[str | None, Any]:
+        """Home Assistant's dashboards by url_path; None is the default one."""
         data = context.hass.data.get(LOVELACE_DOMAIN)
         # Before 2025.2 this was a plain dict.
         dashboards = (
@@ -72,6 +47,21 @@ class DashboardStore:
         )
         if dashboards is None:
             raise MCPBridgeError("The lovelace integration is not loaded")
+        return dashboards
+
+    @classmethod
+    def url_paths(cls, context: ToolContext) -> list[str | None]:
+        """The url_path of every dashboard, each dashboard once."""
+        try:
+            dashboards = cls._loaded(context)
+        except MCPBridgeError:
+            return []
+        return [path for path in dashboards if path is not None or LOVELACE_DOMAIN not in dashboards]
+
+    @classmethod
+    def resolve(cls, context: ToolContext, url_path: str | None) -> DashboardStore:
+        """Find a dashboard the way Home Assistant does."""
+        dashboards = cls._loaded(context)
         # The default dashboard may be registered as "lovelace". Both spellings
         # must end up at the same lock and the same backups.
         dashboard = (
@@ -94,6 +84,13 @@ class DashboardStore:
                 "editing its YAML file. Nothing was saved."
             )
 
+    @staticmethod
+    def check_hash(current: Any, expected_hash: str | None) -> None:
+        """Raise unless `current` is the version the client last read."""
+        check_hash(
+            current, expected_hash, what="dashboard", read_with="get_dashboard_config"
+        )
+
     @property
     def lock(self) -> asyncio.Lock:
         """Held from loading a config until it is saved."""
@@ -109,10 +106,10 @@ class DashboardStore:
         config = normalize(config)
         backup_id = None
         if current is not None:
-            backup_id = await self._async_backup(current)
+            backup_id = await self.async_backup(current)
             # The lock does not cover the dashboard editor in the frontend, which
             # may have saved while the backup was being written.
-            check_hash(await self.async_load(), config_hash(current))
+            self.check_hash(await self.async_load(), config_hash(current))
         await self.context.ws.call(
             "lovelace/config/save", {"url_path": self.url_path, "config": config}
         )
@@ -120,26 +117,17 @@ class DashboardStore:
 
     # Backups -----------------------------------------------------------------
     @property
-    def _store(self) -> Store[dict[str, Any]]:
+    def _backups(self) -> BackupStore:
         """The backup file, named like Home Assistant's file for the dashboard."""
         key = DASHBOARD_BACKUP_KEY
         if self.dashboard_id is not None:
             key = f"{key}.{self.dashboard_id}"
-        return Store(self.context.hass, DASHBOARD_BACKUP_VERSION, key, atomic_writes=True)
+        return BackupStore(self.context.hass, key)
 
     async def async_backups(self) -> list[dict[str, Any]]:
         """Every backup including its config, newest first."""
-        return list((await self._store.async_load() or {}).get("backups", []))
+        return await self._backups.async_list()
 
-    async def _async_backup(self, config: Any) -> str:
-        """Store a backup and drop the oldest ones."""
-        backup = {
-            "backup_id": uuid.uuid4().hex[:12],
-            "created_at": dt_util.utcnow().isoformat(),
-            "size": len(compact(config)),
-            "config_hash": config_hash(config),
-            "config": config,
-        }
-        backups = [backup, *await self.async_backups()][:MAX_DASHBOARD_BACKUPS]
-        await self._store.async_save({"backups": backups})
-        return backup["backup_id"]
+    async def async_backup(self, config: Any) -> str:
+        """Store a backup and drop the oldest ones. Call with the lock held."""
+        return await self._backups.async_add(config)

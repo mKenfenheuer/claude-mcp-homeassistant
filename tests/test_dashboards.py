@@ -290,13 +290,13 @@ async def test_concurrent_patches(bridge, big):
 async def test_frontend_save_during_patch_is_not_lost(bridge, big, monkeypatch):
     """The dashboard editor does not know our lock."""
     expected = await current_hash(bridge)
-    backup = DashboardStore._async_backup
+    backup = DashboardStore.async_backup
 
     async def backup_while_user_saves(self, config):
         await bridge.context.ws.call("lovelace/config/save", {"config": NESTED})
         return await backup(self, config)
 
-    monkeypatch.setattr(DashboardStore, "_async_backup", backup_while_user_saves)
+    monkeypatch.setattr(DashboardStore, "async_backup", backup_while_user_saves)
     assert "Conflict" in await bridge.error(
         "patch_dashboard_config",
         operations=[{"op": "remove", "path": "/views/0"}],
@@ -389,6 +389,25 @@ async def test_last_ten_backups_per_dashboard(bridge):
         "restore_dashboard_config", backup_id=oldest, expected_hash=await current_hash(bridge)
     )
     assert (await bridge.stored())["title"] == "2"
+
+
+async def test_deleted_dashboard_can_be_restored(bridge):
+    args = {"action": "create", "title": "Other", "url_path": "other-one"}
+    created = await bridge.ok("manage_dashboard", **args)
+    await bridge.ok("save_dashboard_config", url_path="other-one", config=NESTED)
+    deleted = await bridge.ok(
+        "manage_dashboard", action="delete", dashboard_id=created["dashboard"]["id"]
+    )
+    assert deleted["dashboard"]["title"] == "Other"
+    assert "no dashboard" in await bridge.error("restore_dashboard_config", url_path="other-one")
+
+    await bridge.ok("manage_dashboard", **args)
+    listed = await bridge.ok("restore_dashboard_config", url_path="other-one")
+    assert [b["backup_id"] for b in listed["backups"]] == [deleted["backup_id"]]
+    await bridge.ok(
+        "restore_dashboard_config", url_path="other-one", backup_id=deleted["backup_id"]
+    )
+    assert await bridge.stored("other-one") == NESTED
 
 
 # Saving and permissions ------------------------------------------------------

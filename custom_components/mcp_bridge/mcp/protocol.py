@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
@@ -16,12 +15,13 @@ from ..const import (
     SERVER_VERSION,
     SUPPORTED_PROTOCOL_VERSIONS,
 )
+from ..config_utils import compact
 from ..context import ToolContext
 from ..errors import MCPBridgeError, ToolDisabled, ToolNotFound
 from ..registry import ToolDef
 from . import prompts as prompts_module
 from . import resources as resources_module
-from .results import ImageResult, MultiResult, TextResult
+from .results import ImageResult, MultiResult, TextResult, refuse_long, shorten_long
 from .session import Session
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,7 +46,11 @@ Orientation:
 
 Editing configuration:
 - Automations, scripts and scenes can be listed, read, created, updated and deleted.
-  Always read the current config before updating it, and pass the complete new config.
+  To change one, read it with `get_automation`, then send only the change with
+  `patch_automation` and the `config_hash` you got. The same goes for scripts and scenes.
+- Whatever is replaced or deleted is backed up. `restore_automation` and its siblings for
+  scripts, scenes, helpers and dashboards list the backups and bring them back.
+- Before renaming an entity or deleting a helper, script or scene, call `find_references`.
 - `validate_automation_config` checks a config without saving it. Use it before writing.
 - Automations stored in configuration.yaml are not editable; only UI/`automations.yaml`
   ones are. The `editable` flag in `list_automations` tells you which is which.
@@ -72,6 +76,9 @@ Discovering what is possible:
 Conventions:
 - Times are ISO 8601. Entity ids are `domain.object_id`.
 - Tools return JSON. Errors explain what to fix.
+- Long lists come in pages: if `truncated` is true, call again with `offset` set to
+  `next_offset`. Other answers that are too long are refused with a hint on what to
+  ask for instead, often a JSON Pointer in `path`.
 - Which tools exist, and which entities you can see, is configured by the user; a
   missing tool or entity is a deliberate setting, not a fault.
 
@@ -242,6 +249,16 @@ class MCPServer:
         )
         try:
             result = await tool.handler(context, arguments)
+            if (
+                context.max_chars
+                and not tool.unbounded
+                and not isinstance(result, (ImageResult, TextResult, MultiResult))
+            ):
+                parameters = list(tool.input_schema.get("properties", {}))
+                if tool.write:
+                    result = shorten_long(result, context.max_chars, parameters)
+                else:
+                    refuse_long(result, context.max_chars, parameters)
         except MCPBridgeError as err:
             return self._tool_error(str(err))
         except vol.Invalid as err:
@@ -267,7 +284,7 @@ class MCPServer:
         if isinstance(result, str):
             return {"content": [{"type": "text", "text": result}], "isError": False}
 
-        text = json.dumps(result, indent=2, default=str, ensure_ascii=False)
+        text = compact(result)
         payload = {"content": [{"type": "text", "text": text}], "isError": False}
         if isinstance(result, dict):
             payload["structuredContent"] = result

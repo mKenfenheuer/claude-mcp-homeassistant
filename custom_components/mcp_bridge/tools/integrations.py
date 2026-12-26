@@ -21,7 +21,7 @@ from ..const import GROUP_INTEGRATIONS
 from ..context import ToolContext
 from ..errors import InvalidInput, MCPBridgeError
 from ..registry import require, tool
-from ..schema import boolean, obj, schema, string
+from ..schema import PAGING, boolean, obj, schema, string
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -103,6 +103,7 @@ entity.
             "domain": string("Only entries for this integration domain, e.g. `hue`."),
             "search": string("Case-insensitive match on title or domain."),
             "problems_only": boolean("Only entries that are not loaded."),
+            **PAGING,
         }
     ),
 )
@@ -141,7 +142,8 @@ async def list_integrations(context: ToolContext, args: dict[str, Any]) -> dict[
             }
         )
     entries.sort(key=lambda item: (item["domain"], item["title"]))
-    return {"count": len(entries), "config_entries": entries}
+    shown, page = context.page(entries, args)
+    return {"count": len(entries), **page, "config_entries": shown}
 
 
 @tool(
@@ -202,7 +204,9 @@ async def manage_integration(context: ToolContext, args: dict[str, Any]) -> dict
 Every integration domain that supports a UI setup flow, i.e. everything you could
 add with start_config_flow. Filter with `search` - the full list is long.
 """,
-    input_schema=schema({"search": string("Case-insensitive substring match on the domain.")}),
+    input_schema=schema(
+        {"search": string("Case-insensitive substring match on the domain."), **PAGING}
+    ),
 )
 async def list_available_integrations(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """List integrations with a config flow."""
@@ -211,11 +215,8 @@ async def list_available_integrations(context: ToolContext, args: dict[str, Any]
     search = (args.get("search") or "").lower()
     domains = sorted(await async_get_config_flows(context.hass))
     matching = [domain for domain in domains if not search or search in domain]
-    return {
-        "count": len(matching),
-        "total": len(domains),
-        "domains": context.limit(matching),
-    }
+    shown, page = context.page(matching, args)
+    return {"count": len(matching), "total": len(domains), **page, "domains": shown}
 
 
 @tool(

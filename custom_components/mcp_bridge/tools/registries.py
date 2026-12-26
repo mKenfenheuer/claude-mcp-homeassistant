@@ -16,7 +16,7 @@ from ..const import GROUP_REGISTRY
 from ..context import ToolContext
 from ..errors import InvalidInput
 from ..registry import require, tool
-from ..schema import array, boolean, obj, schema, string
+from ..schema import PAGING, array, boolean, obj, schema, string
 
 
 @tool(
@@ -200,6 +200,7 @@ ids are what `list_device_automations` and device-targeted service calls need.
             "integration": string("Only devices from this integration domain."),
             "include_entities": boolean("List each device's entities. Default true.", default=True),
             "disabled_only": boolean("Only disabled devices."),
+            **PAGING,
         }
     ),
 )
@@ -247,14 +248,8 @@ async def list_devices(context: ToolContext, args: dict[str, Any]) -> dict[str, 
         results.append(entry)
 
     results.sort(key=lambda item: (item["name"] or "").lower())
-    total = len(results)
-    limited = context.limit(results)
-    return {
-        "count": len(limited),
-        "total_matching": total,
-        "truncated": len(limited) < total,
-        "devices": limited,
-    }
+    shown, page = context.page(results, args)
+    return {"count": len(shown), **page, "devices": shown}
 
 
 @tool(
@@ -304,8 +299,8 @@ area, label it, hide or disable it, or set options such as a display precision o
 unit conversion.
 
 Changing `new_entity_id` breaks every reference to the old id - automations,
-scripts, scenes, dashboards and templates - so search for the old id first and
-update those too.
+scripts, scenes, dashboards and templates - so call find_references with the old id
+first and update those too.
 """,
     input_schema=schema(
         {

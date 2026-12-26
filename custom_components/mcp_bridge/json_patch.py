@@ -25,11 +25,11 @@ Tokens = tuple[str, ...]
 def parse_pointer(pointer: Any) -> Tokens:
     """Split a JSON Pointer into its unescaped tokens."""
     if not isinstance(pointer, str):
-        raise InvalidInput("A JSON Pointer must be a string, e.g. `/views/0/cards/2`")
+        raise InvalidInput("A JSON Pointer must be a string, e.g. `/actions/0`")
     if pointer == "":
         return ()
     if not pointer.startswith("/"):
-        raise InvalidInput(f"JSON Pointer {pointer!r} must start with `/`, e.g. `/views/0`")
+        raise InvalidInput(f"JSON Pointer {pointer!r} must start with `/`")
     if _BAD_ESCAPE.search(pointer):
         raise InvalidInput(
             f"JSON Pointer {pointer!r} has an invalid escape; write `~` as `~0` and `/` as `~1`"
@@ -217,7 +217,7 @@ def apply_patch(document: Any, operations: Any) -> PatchResult:
     if not isinstance(operations, list) or not operations:
         raise InvalidInput(
             "`operations` must be a non-empty list of JSON Patch operations, e.g. "
-            '[{"op": "add", "path": "/views/0/cards/-", "value": {...}}]'
+            '[{"op": "replace", "path": "/path/to/value", "value": ...}]'
         )
     result = PatchResult(copy.deepcopy(document))
     for number, operation in enumerate(operations):

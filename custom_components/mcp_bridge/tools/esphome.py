@@ -77,6 +77,8 @@ update_esphome_config need. Secrets files cannot be read; use list_esphome_secre
 """,
     input_schema=schema({"configuration": CONFIGURATION}, ["configuration"]),
     admin=True,
+    # Edits need the exact text, so a cut or refused answer would block them.
+    unbounded=True,
 )
 async def get_esphome_config(context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """Read a device's YAML."""

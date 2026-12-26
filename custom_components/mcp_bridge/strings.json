@@ -58,7 +58,8 @@
           "allow_dangerous": "Allow disruptive tools (restart, stop add-ons, write states directly)",
           "require_admin": "Only allow Home Assistant administrators to connect",
           "allow_ha_tokens": "Also accept long-lived access tokens instead of OAuth",
-          "max_results": "Maximum items in a list response"
+          "max_results": "Maximum items in a list response",
+          "max_chars": "Maximum characters in an answer (0 = unlimited)"
         }
       },
       "clients": {

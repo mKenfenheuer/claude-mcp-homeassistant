@@ -41,6 +41,8 @@ class ToolDef:
     idempotent: bool = False
     #: Interacts with the world outside Home Assistant.
     open_world: bool = False
+    #: May exceed the longest allowed answer, because it cannot be read in parts.
+    unbounded: bool = False
     #: Extra fields merged into the advertised tool definition.
     meta: dict[str, Any] = field(default_factory=dict)
 
@@ -84,6 +86,7 @@ def tool(
     destructive: bool = False,
     idempotent: bool = False,
     open_world: bool = False,
+    unbounded: bool = False,
     meta: dict[str, Any] | None = None,
 ) -> Callable[[ToolHandler], ToolHandler]:
     """Register a tool implementation."""
@@ -104,6 +107,7 @@ def tool(
             destructive=destructive,
             idempotent=idempotent,
             open_world=open_world,
+            unbounded=unbounded,
             meta=meta or {},
         )
         return handler

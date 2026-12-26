@@ -17,7 +17,7 @@ from ..const import GROUP_STATES
 from ..context import ToolContext
 from ..errors import InvalidInput
 from ..registry import require, tool
-from ..schema import array, boolean, entity_id, integer, schema, string
+from ..schema import PAGING, array, boolean, entity_id, schema, string
 
 #: Attributes that are noise in list output.
 NOISY_ATTRIBUTES = frozenset(
@@ -82,7 +82,7 @@ or area. Use `search` for a case-insensitive match on the entity id or friendly 
             "include_attributes": boolean(
                 "Include each entity's attributes. Verbose; off by default."
             ),
-            "limit": integer("Maximum number of entities to return.", minimum=1),
+            **PAGING,
         }
     ),
 )
@@ -123,14 +123,8 @@ async def list_entities(context: ToolContext, args: dict[str, Any]) -> dict[str,
         results.append(state_summary(context, state, attributes=include_attributes))
 
     results.sort(key=lambda item: item["entity_id"])
-    total = len(results)
-    limited = context.limit(results, args.get("limit"))
-    return {
-        "count": len(limited),
-        "total_matching": total,
-        "truncated": len(limited) < total,
-        "entities": limited,
-    }
+    shown, page = context.page(results, args)
+    return {"count": len(shown), **page, "entities": shown}
 
 
 @tool(
