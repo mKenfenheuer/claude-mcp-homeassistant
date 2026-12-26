@@ -16,7 +16,7 @@ dashboards, add-ons, ESPHome devices and a raw WebSocket escape hatch for anythi
 Everything is gated: per tool group, per individual tool, per entity domain, per
 entity, per area and per label — configured in the Home Assistant UI.
 
-> **Status:** v0.4.1, still new code. The core tools are exercised end to end against
+> **Status:** v0.4.2, still new code. The core tools are exercised end to end against
 > Home Assistant 2026.12, and everything that edits configuration is covered by automated
 > tests. The ESPHome tools are only tested against a stand-in for the add-on. Read
 > [Security](#security) before you point anything at a production instance.
